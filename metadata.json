@@ -1,0 +1,6 @@
+{
+  "name": "Carrera WiFi",
+  "description": "Divertido juego familiar donde Giuly, Ludma y Nestor corren por la ciudad recolectando celulares y zonas WiFi mientras escapan de Caro.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
