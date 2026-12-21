@@ -85,6 +85,8 @@ fun VoiceReactionBubble(
                 SynthVoiceContour.PANIC -> "😱"
                 SynthVoiceContour.COZY -> "🛋️"
                 SynthVoiceContour.TRIUMPHANT -> "🎉"
+                SynthVoiceContour.GIGGLING -> "😂"
+                SynthVoiceContour.GRUMPY -> "😤"
             }
 
             Surface(
@@ -139,6 +141,21 @@ fun VoiceReactionBubble(
                                 color = accent,
                                 fontWeight = FontWeight.ExtraBold
                             )
+                            if (bubble.chaserSpeaker != null) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = accent.copy(alpha = 0.22f)
+                                ) {
+                                    Text(
+                                        text = "PERSEGUIDOR",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontSize = 9.sp,
+                                        color = accent,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                    )
+                                }
+                            }
                             if (voicesEnabled) {
                                 Row(
                                     horizontalArrangement = Arrangement.spacedBy(2.dp),

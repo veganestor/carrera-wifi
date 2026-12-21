@@ -14,6 +14,9 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.example.audio.FamilyVoiceEngine
 import com.example.audio.GameAudioEngine
+import com.example.audio.SfxType
+import com.example.audio.SynthVoiceContour
+import com.example.audio.VoiceBubbleState
 import com.example.audio.VoiceReactionEvent
 import com.example.data.GamePreferences
 import java.io.File
@@ -43,9 +46,11 @@ import com.example.game.VehicleUpgradeStat
 import com.example.game.VehicleUpgradeState
 import com.example.ui.components.AnimatedChaserFigure
 import com.example.ui.components.AnimatedRunnerFigure
+import com.example.ui.components.CaroProximityBar
 import com.example.ui.components.Perspective3D
 import com.example.ui.components.SpriteFrameSelection
 import com.example.ui.components.SpriteSheet3DCache
+import com.example.ui.components.VoiceReactionBubble
 import com.example.ui.components.selectChaserForwardFrame
 import com.example.ui.components.selectRunnerForwardFrame
 import com.example.ui.screens.CityRunnerScreen
@@ -1541,5 +1546,169 @@ class ExampleRobolectricTest {
             .performScrollToNode(hasTestTag("upgrade_vehicle_electric_scooter_energy"))
         composeTestRule.onNodeWithTag("upgrade_vehicle_electric_scooter_energy").performClick()
         assertEquals(EscapeVehicleType.ELECTRIC_SCOOTER to VehicleUpgradeStat.ENERGY_CAPACITY, upgradedPair)
+    }
+
+    @Test
+    fun `expanded audio engine synthesizes all new sfx and comic chaser vocal stingers safely`() {
+        val engine = GameAudioEngine()
+        engine.setForeground(false) // prevent real AudioTrack spinup in JVM test while exercising all synthesis builders
+        engine.setSfxEnabled(true)
+        engine.setVoicesEnabled(true)
+        engine.setForeground(true)
+
+        val newSfx = listOf(
+            SfxType.COMBO_STREAK,
+            SfxType.NEAR_MISS_WHOOSH,
+            SfxType.LOW_ENERGY_BEEP,
+            SfxType.VEHICLE_LOW_BATTERY,
+            SfxType.CHASER_LAUGH,
+            SfxType.CHASER_GRUMBLE,
+            SfxType.CHASER_WHISTLE,
+            SfxType.CHASER_FOOTSTEPS_CLOSE,
+            SfxType.SCOOTER_ZAP,
+            SfxType.BIKE_BELL_RING,
+            SfxType.CAR_HORN_HONK,
+            SfxType.BOING_SPRING,
+            SfxType.WEATHER_SHIFT,
+            SfxType.RUN_START_WHISTLE
+        )
+        newSfx.forEach { sfx ->
+            engine.playSfx(sfx, pitchScale = 1.08f)
+        }
+        engine.playChaserVocalStinger(basePitchHz = 222.0, isLaugh = true)
+        engine.playChaserVocalStinger(basePitchHz = 178.0, isLaugh = false)
+        engine.playSyntheticVoicePhrase(basePitchHz = 258.0, syllableCount = 5, contour = SynthVoiceContour.GIGGLING)
+        engine.playSyntheticVoicePhrase(basePitchHz = 178.0, syllableCount = 5, contour = SynthVoiceContour.GRUMPY)
+        engine.release()
+    }
+
+    @Test
+    fun `all chasers deliver funny situational voices for trips, banter, tricks, and escape vehicles`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val audioEngine = GameAudioEngine()
+        val voiceEngine = FamilyVoiceEngine(context, audioEngine)
+        val newEvents = listOf(
+            VoiceReactionEvent.CHASER_MOCK_TRIP,
+            VoiceReactionEvent.CHASER_FRUSTRATED_BY_TRICK,
+            VoiceReactionEvent.CHASER_FUNNY_BANTER,
+            VoiceReactionEvent.CHASER_NEAR_MISS_REACT
+        )
+
+        ChaserType.entries.forEach { chaser ->
+            newEvents.forEach { ev ->
+                val bubble = voiceEngine.triggerChaserReaction(chaser, ev, forceImmediate = true)
+                assertNotNull("Chaser $chaser must emit voice bubble for $ev", bubble)
+                assertEquals(chaser, bubble!!.chaserSpeaker)
+                assertTrue("Catchphrase for $chaser/$ev must be non-empty", bubble.text.isNotBlank())
+            }
+            EscapeVehicleType.entries.forEach { veh ->
+                val vehBubble = voiceEngine.triggerChaserVehicleReaction(chaser, veh, forceImmediate = true)
+                assertNotNull("Chaser $chaser must react humorously to $veh", vehBubble)
+                assertEquals(chaser, vehBubble!!.chaserSpeaker)
+                assertEquals(SynthVoiceContour.GRUMPY, vehBubble.emotion)
+                assertTrue("Vehicle reaction for $chaser/$veh must be non-empty", vehBubble.text.isNotBlank())
+            }
+        }
+        voiceEngine.release()
+        audioEngine.release()
+
+        // End-to-end check inside GameViewModel: mounting a vehicle triggers funny chaser voice reaction
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = GameViewModel(app)
+        vm.selectRunner(FamilyCharacter.NESTOR)
+        vm.selectChaser(ChaserType.LA_NUTRIOLOGA)
+        vm.startGame()
+        vm.activateOrDismountVehicle()
+        val activeBubble = vm.uiState.value.activeVoiceBubble
+        assertNotNull("Mounting vehicle must show chaser funny voice reaction", activeBubble)
+        assertEquals(ChaserType.LA_NUTRIOLOGA, activeBubble!!.chaserSpeaker)
+        assertEquals(SynthVoiceContour.GRUMPY, activeBubble.emotion)
+    }
+
+    @Test
+    fun `voice reaction bubble renders chaser comic emotions and badge cleanly`() {
+        val laughBubble = VoiceBubbleState(
+            id = 42L,
+            speaker = FamilyCharacter.CARO,
+            text = "¡Jajaja! ¡Eso te pasa por correr mirando el celular!",
+            emotion = SynthVoiceContour.GIGGLING,
+            chaserSpeaker = ChaserType.CARO
+        )
+        composeTestRule.setContent {
+            CarreraWiFiTheme(darkTheme = true) {
+                VoiceReactionBubble(
+                    bubble = laughBubble,
+                    voicesEnabled = true
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("voice_reaction_bubble").assertIsDisplayed()
+        composeTestRule.onNodeWithText("PERSEGUIDOR").assertIsDisplayed()
+        composeTestRule.onNodeWithText("«¡Jajaja! ¡Eso te pasa por correr mirando el celular!»").assertIsDisplayed()
+    }
+
+    @Test
+    fun `stereo proximity audio tension escalates as chaser nears and resets on pause`() {
+        val engine = GameAudioEngine()
+        engine.setSfxEnabled(true)
+        engine.setForeground(true)
+
+        val proximitySfx = listOf(
+            SfxType.PROXIMITY_SIREN_BURST,
+            SfxType.PROXIMITY_RADAR_PING,
+            SfxType.CHASER_FOOTSTEPS_FAST,
+            SfxType.DEVICE_WIFI_DROP_ALERT,
+            SfxType.DEVICE_RING_VIBRATE,
+            SfxType.DEVICE_ALARM_CRITICAL,
+            SfxType.CHASER_HEARTBEAT_THUMP
+        )
+        proximitySfx.forEachIndexed { idx, sfx ->
+            val pan = when (idx % 3) {
+                0 -> -0.75f
+                1 -> 0f
+                else -> 0.75f
+            }
+            engine.playSfx(sfx, pitchScale = 1.12f, pan = pan)
+        }
+        engine.updateProximityTension(tension = 0.85f, pan = -0.6f, chaserToneIndex = 1)
+        assertEquals(0.85f, engine.getProximityTensionSnapshot(), 0.01f)
+        engine.release()
+
+        // End-to-end ViewModel proximity escalation & pause reset
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = GameViewModel(app)
+        vm.selectRunner(FamilyCharacter.GIULY)
+        vm.selectChaser(ChaserType.CARO)
+        vm.startGame()
+        vm.stepSimulationForTest(0.05f)
+        assertEquals("Safe distance should start with 0 proximity tension", 0f, vm.getProximityTensionForTest(), 0.01f)
+
+        vm.setChaserDistanceForTest(distance = 14f, chaserVisualLane = 0f)
+        repeat(6) {
+            vm.stepSimulationForTest(0.05f)
+        }
+        assertTrue(
+            "Critical chaser distance must escalate audio proximity tension above 0.75",
+            vm.getProximityTensionForTest() > 0.75f
+        )
+
+        vm.pauseGame()
+        assertEquals("Pausing must silence proximity tension bed cleanly", 0f, vm.getProximityTensionForTest(), 0.01f)
+    }
+
+    @Test
+    fun `proximity bar shows critical siren indicator when chaser is dangerously close`() {
+        composeTestRule.setContent {
+            CarreraWiFiTheme(darkTheme = true) {
+                CaroProximityBar(
+                    caroDistance = 15f,
+                    chaser = ChaserType.CARO
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("🚨 ¡Caro AL LÍMITE!").assertIsDisplayed()
+        composeTestRule.onNodeWithText("15m").assertIsDisplayed()
     }
 }

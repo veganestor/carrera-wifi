@@ -7,6 +7,7 @@ import android.speech.tts.TextToSpeech
 import androidx.annotation.DrawableRes
 import androidx.compose.ui.graphics.Color
 import com.example.game.ChaserType
+import com.example.game.EscapeVehicleType
 import com.example.game.FamilyCharacter
 import java.util.Locale
 import java.util.concurrent.Executors
@@ -23,7 +24,12 @@ enum class VoiceReactionEvent(val priority: Int, val defaultEmotion: SynthVoiceC
     OBSTACLE_HIT(priority = 2, defaultEmotion = SynthVoiceContour.PANIC),
     CARO_CLOSE_TAUNT(priority = 2, defaultEmotion = SynthVoiceContour.SCOLDING),
     CHASER_APPEAR(priority = 4, defaultEmotion = SynthVoiceContour.EXCITED),
-    CHASER_ESCAPE(priority = 2, defaultEmotion = SynthVoiceContour.SCOLDING),
+    CHASER_ESCAPE(priority = 2, defaultEmotion = SynthVoiceContour.GRUMPY),
+    CHASER_MOCK_TRIP(priority = 3, defaultEmotion = SynthVoiceContour.GIGGLING),
+    CHASER_VEHICLE_REACTION(priority = 4, defaultEmotion = SynthVoiceContour.GRUMPY),
+    CHASER_FRUSTRATED_BY_TRICK(priority = 3, defaultEmotion = SynthVoiceContour.GRUMPY),
+    CHASER_FUNNY_BANTER(priority = 2, defaultEmotion = SynthVoiceContour.SCOLDING),
+    CHASER_NEAR_MISS_REACT(priority = 2, defaultEmotion = SynthVoiceContour.GRUMPY),
     HYDRATION_BONUS(priority = 2, defaultEmotion = SynthVoiceContour.TRIUMPHANT),
     SNACK_TEMPTATION(priority = 3, defaultEmotion = SynthVoiceContour.SCOLDING),
     CAUGHT_BY_CARO(priority = 5, defaultEmotion = SynthVoiceContour.SCOLDING),
@@ -105,9 +111,9 @@ class FamilyVoiceEngine(
     )
 
     private val chaserProfiles = mapOf(
-        ChaserType.CARO to CharacterVoiceProfile(ttsPitch = 1.08f, ttsRate = 1.15f, synthBaseHz = 216.0),
-        ChaserType.LA_NUTRIOLOGA to CharacterVoiceProfile(ttsPitch = 1.17f, ttsRate = 1.14f, synthBaseHz = 248.0),
-        ChaserType.LA_CANIVARE to CharacterVoiceProfile(ttsPitch = 0.96f, ttsRate = 1.18f, synthBaseHz = 188.0)
+        ChaserType.CARO to CharacterVoiceProfile(ttsPitch = 1.12f, ttsRate = 1.16f, synthBaseHz = 222.0),
+        ChaserType.LA_NUTRIOLOGA to CharacterVoiceProfile(ttsPitch = 1.24f, ttsRate = 1.15f, synthBaseHz = 258.0),
+        ChaserType.LA_CANIVARE to CharacterVoiceProfile(ttsPitch = 0.90f, ttsRate = 1.13f, synthBaseHz = 178.0)
     )
 
     init {
@@ -280,12 +286,17 @@ class FamilyVoiceEngine(
         lastSpokenPriority = event.priority
 
         if (voicesEnabled && appInForeground) {
-            val profile = chaserProfiles[chaser] ?: CharacterVoiceProfile(1.08f, 1.15f, 216.0)
+            val profile = chaserProfiles[chaser] ?: CharacterVoiceProfile(1.12f, 1.16f, 222.0)
+            if (emotion == SynthVoiceContour.GIGGLING) {
+                audioEngine.playChaserVocalStinger(profile.synthBaseHz, isLaugh = true)
+            } else if (emotion == SynthVoiceContour.GRUMPY) {
+                audioEngine.playChaserVocalStinger(profile.synthBaseHz, isLaugh = false)
+            }
             speakAudioWithProfile(profile, phrase, emotion)
         }
 
         val id = utteranceCounter.incrementAndGet()
-        val displaySec = (2.0f + (phrase.length * 0.032f)).coerceIn(2.2f, 3.5f)
+        val displaySec = (2.1f + (phrase.length * 0.032f)).coerceIn(2.3f, 3.6f)
         return VoiceBubbleState(
             id = id,
             speaker = chaser.linkedFamilyCharacter ?: FamilyCharacter.CARO,
@@ -293,6 +304,29 @@ class FamilyVoiceEngine(
             emotion = emotion,
             durationSec = displaySec,
             chaserSpeaker = chaser
+        )
+    }
+
+    /**
+     * Triggers a hilarious chaser voice line reacting specifically to the runner's escape vehicle
+     * (Giuly's Electric Scooter, Ludma's Bicycle, or Néstor's Compact Car).
+     */
+    fun triggerChaserVehicleReaction(
+        chaser: ChaserType,
+        vehicle: EscapeVehicleType,
+        forceImmediate: Boolean = false
+    ): VoiceBubbleState? {
+        val options = chaserVehicleQuotesFor(chaser, vehicle)
+        val key = "CHASER_VEH_${chaser.name}_${vehicle.name}"
+        val last = lastLineByKey[key]
+        val filtered = options.filter { it != last }
+        val chosen = (if (filtered.isNotEmpty()) filtered else options).random()
+        lastLineByKey[key] = chosen
+        return triggerChaserReaction(
+            chaser = chaser,
+            event = VoiceReactionEvent.CHASER_VEHICLE_REACTION,
+            customLine = chosen,
+            forceImmediate = forceImmediate
         )
     }
 
@@ -312,11 +346,13 @@ class FamilyVoiceEngine(
     ) {
         val pitchMod = when (emotion) {
             SynthVoiceContour.EXCITED -> 1.06f
-            SynthVoiceContour.SCOLDING -> 1.03f
+            SynthVoiceContour.SCOLDING -> 1.04f
             SynthVoiceContour.SNEAKY -> 0.94f
             SynthVoiceContour.PANIC -> 1.12f
             SynthVoiceContour.COZY -> 0.93f
             SynthVoiceContour.TRIUMPHANT -> 1.08f
+            SynthVoiceContour.GIGGLING -> 1.18f
+            SynthVoiceContour.GRUMPY -> 0.91f
         }
         val rateMod = when (emotion) {
             SynthVoiceContour.EXCITED -> 1.06f
@@ -325,6 +361,8 @@ class FamilyVoiceEngine(
             SynthVoiceContour.PANIC -> 1.16f
             SynthVoiceContour.COZY -> 0.88f
             SynthVoiceContour.TRIUMPHANT -> 1.02f
+            SynthVoiceContour.GIGGLING -> 1.14f
+            SynthVoiceContour.GRUMPY -> 1.10f
         }
 
         if (released) return
@@ -394,16 +432,74 @@ class FamilyVoiceEngine(
         return chosen
     }
 
+    private fun chaserVehicleQuotesFor(chaser: ChaserType, vehicle: EscapeVehicleType): List<String> {
+        return when (chaser) {
+            ChaserType.CARO -> when (vehicle) {
+                EscapeVehicleType.ELECTRIC_SCOOTER -> listOf(
+                    "¡Ey! ¡Bajate de ese monopatín que te voy a esconder el cargador!",
+                    "¡Con monopatín eléctrico no vale! ¡Igual te cambio la clave del WiFi!",
+                    "¡¿Encima con rueditas turbo?! ¡Cuando llegues a casa lavás los platos!"
+                )
+                EscapeVehicleType.BICYCLE -> listOf(
+                    "¡Pedaleá todo lo que quieras, mamá corre más rápido con la chancla!",
+                    "¡Bonito timbre, eh! ¡Pero el módem sigue bajo mi control!",
+                    "¡En bici por la vereda no te salvás de ordenar el cuarto!"
+                )
+                EscapeVehicleType.COMPACT_CAR -> listOf(
+                    "¡Néstor! ¡¿Cómo que sacaste el auto para escapar del WiFi?!",
+                    "¡Pará ese autito que ni cinturón de tareas te pusiste!",
+                    "¡Beep beep mis polainas! ¡Te alcanzo en la próxima esquina!"
+                )
+            }
+            ChaserType.LA_NUTRIOLOGA -> when (vehicle) {
+                EscapeVehicleType.ELECTRIC_SCOOTER -> listOf(
+                    "¡Pará con el monopatín eléctrico, eso no suma ni dos pasos de cardio!",
+                    "¡Ajá! ¡Motorcito eléctrico para no transpirar! ¡Te atrapo igual!",
+                    "¡Bajate del monopatín y hacé diez sentadillas saludables!"
+                )
+                EscapeVehicleType.BICYCLE -> listOf(
+                    "¡Bueno, en bicicleta al menos hacés cardio, pero igual reviso tu merienda!",
+                    "¡Excelente pedaleo! ¡Ahora frená que te falta el vaso de agua!",
+                    "¡Diez puntos en ciclismo, pero cero si te escapás de la fruta!"
+                )
+                EscapeVehicleType.COMPACT_CAR -> listOf(
+                    "¡¿Un auto compacto?! ¡Eso es sedentarismo con bocina!",
+                    "¡Estacioná ya mismo y vení a trotar un poquito!",
+                    "¡Ese auto gasta nafta, pero vos tenés que gastar calorías!"
+                )
+            }
+            ChaserType.LA_CANIVARE -> when (vehicle) {
+                EscapeVehicleType.ELECTRIC_SCOOTER -> listOf(
+                    "¡Prohibido andar en monopatín por el pasillo de la escuela!",
+                    "¡Aunque vayas en monopatín eléctrico te alcanzo con tres fotocopias!",
+                    "¡Frená ese monopatín que te faltó copiar la consigna dos!"
+                )
+                EscapeVehicleType.BICYCLE -> listOf(
+                    "¡En bicicleta tampoco te escapás de las tablas de multiplicar!",
+                    "¡Deja de tocar el timbre que estamos en hora de lectura!",
+                    "¡Qué buen equilibrio en bici, pero el cuaderno sigue en blanco!"
+                )
+                EscapeVehicleType.COMPACT_CAR -> listOf(
+                    "¡¿Metiste un auto en el patio?! ¡Directo a dirección con tarea doble!",
+                    "¡Ni con paragolpes blindado vas a atravesar el examen sorpresa!",
+                    "¡Tocá la bocina todo lo que quieras, igual pasás al pizarrón!"
+                )
+            }
+        }
+    }
+
     private fun chaserCatchphrasesFor(chaser: ChaserType, event: VoiceReactionEvent): List<String> {
         return when (chaser) {
             ChaserType.CARO -> when (event) {
                 VoiceReactionEvent.CHASER_APPEAR -> listOf(
                     "¡Basta de pantallas! ¡El Control Parental está en marcha!",
-                    "¡Acá llegó Caro, se terminó el recreo del WiFi!"
+                    "¡Acá llegó Caro, se terminó el recreo del WiFi!",
+                    "¡A correr, que hoy reviso historiales y tareas!"
                 )
                 VoiceReactionEvent.CHASER_ABILITY -> listOf(
                     "¡Control Parental activado en el juego! ¡A concentrarse!",
-                    "¡Alerta de tiempo de pantalla! ¡Sin distracciones!"
+                    "¡Alerta de tiempo de pantalla! ¡Sin distracciones!",
+                    "¡Se bloqueó el poder! ¡A ver qué hacés ahora sin trucos!"
                 )
                 VoiceReactionEvent.BOSS_INTRO -> listOf(
                     "¡Prepárate para El Control Total! ¡A demostrar concentración!",
@@ -415,7 +511,32 @@ class FamilyVoiceEngine(
                 )
                 VoiceReactionEvent.CHASER_ESCAPE -> listOf(
                     "¡Eh! ¡Qué reflejos, no te me escapes!",
-                    "¡Muy rápido hoy, pero sigo vigilando!"
+                    "¡Muy rápido hoy, pero sigo vigilando!",
+                    "¡Uff, casi te agarro de la mochila!"
+                )
+                VoiceReactionEvent.CHASER_MOCK_TRIP -> listOf(
+                    "¡Jajaja! ¡Eso te pasa por correr mirando el celular!",
+                    "¡Upa! ¡El piso no tiene señal cinco G, eh!",
+                    "¡Tropezón en vivo! ¡Te voy a confiscar el cargador!",
+                    "¡Jaja, mirá por dónde pisás! ¡Ya te estoy alcanzando!"
+                )
+                VoiceReactionEvent.CHASER_FRUSTRATED_BY_TRICK -> listOf(
+                    "¡Ay no! ¡¿Otro escudo anti-mamá?! ¡Qué trampa!",
+                    "¡Grrr! ¡¿Modo fantasma?! ¡Igual te escucho respirar!",
+                    "¡Tomate diez cafés si querés, yo no me rindo jamás!",
+                    "¡Oye! ¡Reboté como pelota! ¡Me las vas a pagar con platos!"
+                )
+                VoiceReactionEvent.CHASER_FUNNY_BANTER -> listOf(
+                    "¡Voy a cambiar la clave del WiFi por algo imposible!",
+                    "¡A ver si corrés así de rápido cuando te llamo a poner la mesa!",
+                    "¡Escuché ese ruidito de notificación, dame ese celu!",
+                    "¡Estoy a dos cuadras de desenchufar el módem!",
+                    "¡Si no frenás te anoto en taller intensivo de doblar medias!"
+                )
+                VoiceReactionEvent.CHASER_NEAR_MISS_REACT -> listOf(
+                    "¡Uyy! ¡Por un pelito no te tropezaste!",
+                    "¡Qué suerte tenés, pero la próxima no te salvás!",
+                    "¡Mirá ese salto acrobático! ¡Usá esa energía para barrer!"
                 )
                 else -> catchphrasesFor(FamilyCharacter.CARO, event)
             }
@@ -428,7 +549,8 @@ class FamilyVoiceEngine(
                 )
                 VoiceReactionEvent.CHASER_ABILITY -> listOf(
                     "¡Régimen Estricto activado! ¡Precisión y energía saludable!",
-                    "¡Hora del circuito activo! ¡Agua, fruta y reflejos!"
+                    "¡Hora del circuito activo! ¡Agua, fruta y reflejos!",
+                    "¡Silbato de cardio! ¡A esquivar los ultraprocesados!"
                 )
                 VoiceReactionEvent.BOSS_INTRO -> listOf(
                     "¡Llegó El Desafío Saludable! ¡Demuestra tu resistencia!",
@@ -442,12 +564,14 @@ class FamilyVoiceEngine(
                     "¡Cinco minutos de movimiento y después hablamos!",
                     "¡No todo se soluciona con una galletita!",
                     "¡La hidratación también cuenta!",
-                    "¡Un poquito más de actividad física!"
+                    "¡Un poquito más de actividad física!",
+                    "¡Ya te escucho respirar agitado, tomá agua!"
                 )
                 VoiceReactionEvent.SNACK_TEMPTATION -> listOf(
                     "¡No todo se soluciona con una galletita!",
                     "¡Ajá! ¡Te vi con ese snack ultra-dulce!",
-                    "¡Esa merienda necesita una fruta fresca!"
+                    "¡Esa merienda necesita una fruta fresca!",
+                    "¡Jajaja! ¡Caíste en la trampa del alfajor gigante!"
                 )
                 VoiceReactionEvent.HYDRATION_BONUS -> listOf(
                     "¡Eso sí! ¡La hidratación también cuenta!",
@@ -458,6 +582,30 @@ class FamilyVoiceEngine(
                     "¡Uff, qué buen ritmo cardio llevás!",
                     "¡Al menos estás haciendo ejercicio corriendo así!",
                     "¡Ey, esperame que todavía falta revisar el vaso de agua!"
+                )
+                VoiceReactionEvent.CHASER_MOCK_TRIP -> listOf(
+                    "¡Jajaja! ¡Te faltó potasio para ese salto!",
+                    "¡Upa! ¡Eso con una banana y agua no pasaba!",
+                    "¡Jaja, tropezón! ¡Más elongación y menos galletitas!",
+                    "¡Te patinaste por saltearte el desayuno completo!"
+                )
+                VoiceReactionEvent.CHASER_FRUSTRATED_BY_TRICK -> listOf(
+                    "¡Eh! ¡Ese café tiene demasiada cafeína, bajá un cambio!",
+                    "¡Grrr! ¡Ningún escudo frena el plan nutricional!",
+                    "¡Qué truco raro! ¡Igual te espero con la ensalada de frutas!",
+                    "¡Oye! ¡No vale desaparecer justo en la hora de pesaje!"
+                )
+                VoiceReactionEvent.CHASER_FUNNY_BANTER -> listOf(
+                    "¡Traigo brócoli al vapor en un tupper y no tengo miedo de usarlo!",
+                    "¡Corrés genial, pero decime cuántos vasos de agua tomaste hoy!",
+                    "¡Ojo que esta corrida ya cuenta como media clase de zumba!",
+                    "¡Si frenás te doy una rodaja de manzana con canela!",
+                    "¡Tengo ensalada tibia de quinoa esperando en la esquina!"
+                )
+                VoiceReactionEvent.CHASER_NEAR_MISS_REACT -> listOf(
+                    "¡Wow, qué flexibilidad! ¡Se nota que elongaste!",
+                    "¡Pasaste raspando! ¡Corazón a ciento cuarenta pulsaciones!",
+                    "¡Casi te caés, pero excelente postura deportiva!"
                 )
                 VoiceReactionEvent.CAUGHT_BY_CARO -> listOf(
                     "¡Te alcancé! ¡Pausa saludable y después seguís!",
@@ -483,7 +631,8 @@ class FamilyVoiceEngine(
                 )
                 VoiceReactionEvent.CHASER_ABILITY -> listOf(
                     "¡Tarea Urgente! ¡A resolver rápido sin tropezar!",
-                    "¡Saquen los lápices! ¡Ejercicios mentales en marcha!"
+                    "¡Saquen los lápices! ¡Ejercicios mentales en marcha!",
+                    "¡Prueba sorpresa en plena carrera! ¡Sin copiarse!"
                 )
                 VoiceReactionEvent.BOSS_INTRO -> listOf(
                     "¡Saquen una hoja! ¡Comienza El Examen Definitivo!",
@@ -497,12 +646,37 @@ class FamilyVoiceEngine(
                     "¡No te escapes! ¡Falta completar el cuaderno!",
                     "¡Mañana quiero todo en el escritorio!",
                     "¡Esa carrera no te salva de la tarea!",
-                    "¡Volvé, que tenemos una actividad pendiente!"
+                    "¡Volvé, que tenemos una actividad pendiente!",
+                    "¡Ya casi te alcanzo con la lapicera roja!"
                 )
                 VoiceReactionEvent.CHASER_ESCAPE -> listOf(
                     "¡Esa carrera no te salva de la tarea!",
                     "¡Ey! ¡No corras que te dejaste la carpeta abierta!",
                     "¡Uff, qué velocidad! ¡Pero mañana reviso el cuaderno!"
+                )
+                VoiceReactionEvent.CHASER_MOCK_TRIP -> listOf(
+                    "¡Jajaja! ¡Un uno en Educación Física y en Matemática!",
+                    "¡Tropezaste justo antes del examen oral!",
+                    "¡Jaja! ¡Ese porrazo va directo con nota al cuaderno de comunicados!",
+                    "¡Upa! ¡Por distraerte te ganaste dos ejercicios extra!"
+                )
+                VoiceReactionEvent.CHASER_FRUSTRATED_BY_TRICK -> listOf(
+                    "¡Grrr! ¡No te hagas invisible que igual te llamo al pizarrón!",
+                    "¡Ni con imán mágico se resuelve solo el trabajo práctico!",
+                    "¡Qué atrevimiento bloquearme el paso! ¡Doble tarea!",
+                    "¡Oye! ¡Ningún escudo justifica no traer la carpeta!"
+                )
+                VoiceReactionEvent.CHASER_FUNNY_BANTER -> listOf(
+                    "¡Atención! ¡El que corre más rápido igual pasa primero al pizarrón!",
+                    "¡Tengo tres fotocopias calentitas recién salidas para vos!",
+                    "¡Te olvidaste de subrayar el título con regla y color!",
+                    "¡Hoy hay evaluación sorpresa de verbos irregulares!",
+                    "¡Pará de correr que se me vuela la planilla de asistencia!"
+                )
+                VoiceReactionEvent.CHASER_NEAR_MISS_REACT -> listOf(
+                    "¡Ay, por un centímetro! ¡Qué nervios de acero!",
+                    "¡Esquive aprobado con siete, pero todavía falta el oral!",
+                    "¡Casi te engancho con el borrador del pizarrón!"
                 )
                 VoiceReactionEvent.CAUGHT_BY_CARO -> listOf(
                     "¡Te alcancé! ¡A completar el cuaderno ahora mismo!",

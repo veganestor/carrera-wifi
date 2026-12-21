@@ -69,14 +69,36 @@ enum class SfxType {
     VEHICLE_ARMOR_SMASH,
     VEHICLE_ENERGY_RECOVER,
     VEHICLE_UPGRADE,
-    VEHICLE_READY
+    VEHICLE_READY,
+    COMBO_STREAK,
+    NEAR_MISS_WHOOSH,
+    LOW_ENERGY_BEEP,
+    VEHICLE_LOW_BATTERY,
+    CHASER_LAUGH,
+    CHASER_GRUMBLE,
+    CHASER_WHISTLE,
+    CHASER_FOOTSTEPS_CLOSE,
+    SCOOTER_ZAP,
+    BIKE_BELL_RING,
+    CAR_HORN_HONK,
+    BOING_SPRING,
+    WEATHER_SHIFT,
+    RUN_START_WHISTLE,
+    PROXIMITY_SIREN_BURST,
+    PROXIMITY_RADAR_PING,
+    CHASER_FOOTSTEPS_FAST,
+    DEVICE_WIFI_DROP_ALERT,
+    DEVICE_RING_VIBRATE,
+    DEVICE_ALARM_CRITICAL,
+    CHASER_HEARTBEAT_THUMP
 }
 
 private data class SfxVoice(
     val notes: List<SfxNote>,
     var noteIndex: Int = 0,
     var sampleInNote: Int = 0,
-    var phase: Double = 0.0
+    var phase: Double = 0.0,
+    val pan: Float = 0f // -1f = left ear, 0f = center, +1f = right ear
 )
 
 private data class SfxNote(
@@ -105,7 +127,9 @@ enum class SynthVoiceContour {
     SNEAKY,
     PANIC,
     COZY,
-    TRIUMPHANT
+    TRIUMPHANT,
+    GIGGLING,
+    GRUMPY
 }
 
 /**
@@ -142,6 +166,15 @@ class GameAudioEngine {
 
     @Volatile
     private var rainAmbienceLevel: Float = 0f
+
+    @Volatile
+    private var proximityTension: Float = 0f // 0f = safe, 1f = imminent capture
+
+    @Volatile
+    private var proximityPan: Float = 0f // -1f..+1f stereo position of chaser
+
+    @Volatile
+    private var proximityChaserTone: Int = 0 // 0 = Caro, 1 = La Nutrióloga, 2 = La Canívare
 
     @Volatile
     private var voicesEnabled: Boolean = true
@@ -254,6 +287,18 @@ class GameAudioEngine {
         rainAmbienceLevel = intensity.coerceIn(0f, 1f)
     }
 
+    /**
+     * Continuously modulates enveloping spatial pursuit tension (stereo siren swell,
+     * accelerating heartbeat pulse, and chase tempo urgency) as the chaser closes in.
+     */
+    fun updateProximityTension(tension: Float, pan: Float = 0f, chaserToneIndex: Int = 0) {
+        proximityTension = tension.coerceIn(0f, 1f)
+        proximityPan = pan.coerceIn(-1f, 1f)
+        proximityChaserTone = chaserToneIndex.coerceIn(0, 2)
+    }
+
+    fun getProximityTensionSnapshot(): Float = proximityTension
+
     fun setVoicesEnabled(enabled: Boolean) {
         voicesEnabled = enabled
         ensureRunning()
@@ -331,6 +376,18 @@ class GameAudioEngine {
                     if (i == count - 1) 165 else 78,
                     5.5
                 )
+                SynthVoiceContour.GIGGLING -> Quad(
+                    1.26 - frac * 0.12 + (if (i % 2 == 0) 0.20 else -0.10),
+                    1.12 - frac * 0.14,
+                    if (i == count - 1) 110 else 64,
+                    9.5
+                )
+                SynthVoiceContour.GRUMPY -> Quad(
+                    0.88 + (if (i % 2 == 0) 0.16 else -0.09) - frac * 0.10,
+                    0.78 - frac * 0.12,
+                    if (i == count - 1) 145 else 66,
+                    12.5
+                )
             }
             val pitchScale = (basePitchHz / 200.0).coerceIn(0.65, 1.55)
             notes += SfxNote(
@@ -360,10 +417,37 @@ class GameAudioEngine {
         ensureRunning()
     }
 
-    fun playSfx(type: SfxType, pitchScale: Float = 1f) {
+    /**
+     * Short comic formant vocal stinger ("ja-ja-ja!" chuckle or "grr-agh!" indignant grunt)
+     * pitched specifically to each chaser so chases feel bursting with cartoon personality.
+     */
+    fun playChaserVocalStinger(basePitchHz: Double, isLaugh: Boolean) {
+        if (!voicesEnabled || !appInForeground) return
+        val clampedBase = basePitchHz.coerceIn(130.0, 340.0)
+        val notes = if (isLaugh) {
+            listOf(
+                SfxNote(clampedBase * 1.32, clampedBase * 1.10, (sampleRate * 68) / 1000, 0.32, WaveType.FORMANT_VOICE, 0.05, 730.0, 1180.0, 8.0),
+                SfxNote(120.0, 120.0, (sampleRate * 26) / 1000, 0.0, WaveType.SINE),
+                SfxNote(clampedBase * 1.24, clampedBase * 1.02, (sampleRate * 68) / 1000, 0.33, WaveType.FORMANT_VOICE, 0.05, 680.0, 1240.0, 8.5),
+                SfxNote(120.0, 120.0, (sampleRate * 24) / 1000, 0.0, WaveType.SINE),
+                SfxNote(clampedBase * 1.18, clampedBase * 0.96, (sampleRate * 95) / 1000, 0.34, WaveType.FORMANT_VOICE, 0.05, 740.0, 1080.0, 9.0)
+            )
+        } else {
+            listOf(
+                SfxNote(clampedBase * 0.96, clampedBase * 0.78, (sampleRate * 85) / 1000, 0.32, WaveType.FORMANT_VOICE, 0.09, 540.0, 920.0, 13.0),
+                SfxNote(120.0, 120.0, (sampleRate * 22) / 1000, 0.0, WaveType.SINE),
+                SfxNote(clampedBase * 0.88, clampedBase * 0.68, (sampleRate * 125) / 1000, 0.34, WaveType.FORMANT_VOICE, 0.11, 460.0, 860.0, 14.5)
+            )
+        }
+        pendingVoices.offer(SfxVoice(notes))
+        ensureRunning()
+    }
+
+    fun playSfx(type: SfxType, pitchScale: Float = 1f, pan: Float = 0f) {
         if (!sfxEnabled || !appInForeground) return
         val p = pitchScale.coerceIn(0.75f, 1.6f).toDouble()
-        val voice = when (type) {
+        val clampedPan = pan.coerceIn(-1f, 1f)
+        val rawVoice = when (type) {
             SfxType.UI_CLICK -> SfxVoice(
                 listOf(note(580.0 * p, 690.0 * p, 42, 0.24, WaveType.SINE))
             )
@@ -653,7 +737,180 @@ class GameAudioEngine {
                     note(880.0, 1175.0, 68, 0.26, WaveType.BELL)
                 )
             )
+            SfxType.COMBO_STREAK -> SfxVoice(
+                // Sparkling ascending arcade combo fanfare scaling with streak pitch
+                listOf(
+                    note(587.0 * p, 659.0 * p, 45, 0.30, WaveType.BELL),
+                    note(784.0 * p, 880.0 * p, 48, 0.33, WaveType.BELL),
+                    note(1046.0 * p, 1318.0 * p, 95, 0.36, WaveType.BELL)
+                )
+            )
+            SfxType.NEAR_MISS_WHOOSH -> SfxVoice(
+                // Crisp Doppler air-swipe + celebratory sparkle chime
+                listOf(
+                    note(640.0 * p, 290.0 * p, 68, 0.24, WaveType.TRIANGLE, noiseAmount = 0.22),
+                    note(988.0 * p, 1318.0 * p, 62, 0.26, WaveType.BELL)
+                )
+            )
+            SfxType.LOW_ENERGY_BEEP -> SfxVoice(
+                // Urgent gentle double battery-low alert pip
+                listOf(
+                    note(880.0, 740.0, 58, 0.26, WaveType.SINE),
+                    note(120.0, 120.0, 42, 0.0, WaveType.SINE),
+                    note(740.0, 587.0, 78, 0.28, WaveType.SINE)
+                )
+            )
+            SfxType.VEHICLE_LOW_BATTERY -> SfxVoice(
+                // Descending sputter warning when escape vehicle energy drops low
+                listOf(
+                    note(520.0 * p, 340.0 * p, 65, 0.26, WaveType.SQUARE_SOFT, noiseAmount = 0.08),
+                    note(120.0, 120.0, 35, 0.0, WaveType.SINE),
+                    note(340.0 * p, 220.0 * p, 82, 0.26, WaveType.TRIANGLE, noiseAmount = 0.10)
+                )
+            )
+            SfxType.CHASER_LAUGH -> SfxVoice(
+                // Comical cartoon staccato "ja-ja-ja!" pitched per chaser
+                listOf(
+                    SfxNote(275.0 * p, 220.0 * p, (sampleRate * 62) / 1000, 0.32, WaveType.FORMANT_VOICE, 0.04, 730.0, 1140.0, 8.0),
+                    note(120.0, 120.0, 26, 0.0, WaveType.SINE),
+                    SfxNote(260.0 * p, 208.0 * p, (sampleRate * 62) / 1000, 0.33, WaveType.FORMANT_VOICE, 0.04, 680.0, 1220.0, 8.5),
+                    note(120.0, 120.0, 24, 0.0, WaveType.SINE),
+                    SfxNote(245.0 * p, 190.0 * p, (sampleRate * 86) / 1000, 0.34, WaveType.FORMANT_VOICE, 0.04, 740.0, 1080.0, 9.0)
+                )
+            )
+            SfxType.CHASER_GRUMBLE -> SfxVoice(
+                // Frustrated cartoon "grrr-blub!" when outrun, dodged, or blocked
+                listOf(
+                    SfxNote(215.0 * p, 165.0 * p, (sampleRate * 78) / 1000, 0.32, WaveType.FORMANT_VOICE, 0.10, 520.0, 920.0, 13.5),
+                    note(120.0, 120.0, 22, 0.0, WaveType.SINE),
+                    SfxNote(185.0 * p, 132.0 * p, (sampleRate * 112) / 1000, 0.34, WaveType.FORMANT_VOICE, 0.12, 460.0, 850.0, 14.0)
+                )
+            )
+            SfxType.CHASER_WHISTLE -> SfxVoice(
+                // Sharp cartoon whistle (gym coach / school bell / mom warning!)
+                listOf(
+                    note(1880.0 * p, 2320.0 * p, 85, 0.25, WaveType.SINE, noiseAmount = 0.06),
+                    note(2320.0 * p, 2050.0 * p, 95, 0.24, WaveType.SINE, noiseAmount = 0.05)
+                )
+            )
+            SfxType.CHASER_FOOTSTEPS_CLOSE -> SfxVoice(
+                // Subtle rapid cartoon footsteps when chaser is dangerously close
+                listOf(
+                    note(165.0 * p, 98.0 * p, 36, 0.22, WaveType.TRIANGLE, noiseAmount = 0.16),
+                    note(120.0, 120.0, 62, 0.0, WaveType.SINE),
+                    note(182.0 * p, 108.0 * p, 36, 0.20, WaveType.TRIANGLE, noiseAmount = 0.14)
+                )
+            )
+            SfxType.SCOOTER_ZAP -> SfxVoice(
+                // Zippy electric scooter lane-change surge
+                listOf(
+                    note(480.0 * p, 960.0 * p, 52, 0.24, WaveType.SINE, noiseAmount = 0.05),
+                    note(960.0 * p, 1280.0 * p, 42, 0.20, WaveType.TRIANGLE)
+                )
+            )
+            SfxType.BIKE_BELL_RING -> SfxVoice(
+                // Classic playful bicycle "ring-ring!" chime
+                listOf(
+                    note(1396.0 * p, 1410.0 * p, 46, 0.26, WaveType.BELL),
+                    note(120.0, 120.0, 22, 0.0, WaveType.SINE),
+                    note(1568.0 * p, 1568.0 * p, 72, 0.28, WaveType.BELL)
+                )
+            )
+            SfxType.CAR_HORN_HONK -> SfxVoice(
+                // Classic comical cartoon "beep-beep!" compact car horn
+                listOf(
+                    note(440.0 * p, 448.0 * p, 64, 0.28, WaveType.SQUARE_SOFT),
+                    note(120.0, 120.0, 38, 0.0, WaveType.SINE),
+                    note(554.0 * p, 560.0 * p, 84, 0.30, WaveType.SQUARE_SOFT)
+                )
+            )
+            SfxType.BOING_SPRING -> SfxVoice(
+                // Bouncy cartoon spring boing when vaulting cleanly over an obstacle
+                listOf(
+                    note(240.0 * p, 520.0 * p, 55, 0.28, WaveType.SINE),
+                    note(520.0 * p, 380.0 * p, 42, 0.25, WaveType.SINE),
+                    note(380.0 * p, 740.0 * p, 75, 0.28, WaveType.BELL)
+                )
+            )
+            SfxType.WEATHER_SHIFT -> SfxVoice(
+                // Breezy sparkling chime when weather shifts in the neighborhood
+                listOf(
+                    note(523.0, 784.0, 95, 0.18, WaveType.SINE, noiseAmount = 0.14),
+                    note(784.0, 1046.0, 115, 0.16, WaveType.BELL, noiseAmount = 0.08)
+                )
+            )
+            SfxType.RUN_START_WHISTLE -> SfxVoice(
+                // Energetic chase start whistle + upbeat chord
+                listOf(
+                    note(523.0, 659.0, 58, 0.30, WaveType.BELL),
+                    note(784.0, 1046.0, 68, 0.34, WaveType.BELL),
+                    note(1568.0, 1760.0, 96, 0.28, WaveType.SINE, noiseAmount = 0.04)
+                )
+            )
+            SfxType.PROXIMITY_SIREN_BURST -> SfxVoice(
+                // Urgent dual-cycle cartoon pursuit siren burst (wi-uu wi-uu!)
+                listOf(
+                    note(620.0 * p, 980.0 * p, 125, 0.28, WaveType.TRIANGLE, noiseAmount = 0.03),
+                    note(980.0 * p, 640.0 * p, 125, 0.26, WaveType.TRIANGLE, noiseAmount = 0.03),
+                    note(640.0 * p, 1060.0 * p, 120, 0.28, WaveType.TRIANGLE, noiseAmount = 0.03),
+                    note(1060.0 * p, 680.0 * p, 130, 0.24, WaveType.SINE)
+                )
+            )
+            SfxType.PROXIMITY_RADAR_PING -> SfxVoice(
+                // Escalating proximity radar warning ping
+                listOf(
+                    note(1180.0 * p, 1240.0 * p, 42, 0.24, WaveType.SINE),
+                    note(1560.0 * p, 1520.0 * p, 34, 0.16, WaveType.BELL)
+                )
+            )
+            SfxType.CHASER_FOOTSTEPS_FAST -> SfxVoice(
+                // Rapid pounding sprint footsteps with gritty asphalt crunch
+                listOf(
+                    note(190.0 * p, 96.0 * p, 32, 0.29, WaveType.TRIANGLE, noiseAmount = 0.26),
+                    note(120.0, 120.0, 42, 0.0, WaveType.SINE),
+                    note(215.0 * p, 108.0 * p, 32, 0.27, WaveType.TRIANGLE, noiseAmount = 0.24)
+                )
+            )
+            SfxType.DEVICE_WIFI_DROP_ALERT -> SfxVoice(
+                // Crisp smartphone Wi-Fi signal-loss triple descending digital chime
+                listOf(
+                    note(1320.0 * p, 1280.0 * p, 42, 0.26, WaveType.SINE),
+                    note(120.0, 120.0, 22, 0.0, WaveType.SINE),
+                    note(990.0 * p, 940.0 * p, 44, 0.26, WaveType.SINE),
+                    note(120.0, 120.0, 22, 0.0, WaveType.SINE),
+                    note(660.0 * p, 520.0 * p, 82, 0.28, WaveType.SQUARE_SOFT, noiseAmount = 0.04)
+                )
+            )
+            SfxType.DEVICE_RING_VIBRATE -> SfxVoice(
+                // Smartphone haptic buzz + urgent incoming parental/device alert trill
+                listOf(
+                    SfxNote(155.0, 148.0, (sampleRate * 95) / 1000, 0.28, WaveType.SQUARE_SOFT, 0.14, 0.0, 0.0, 24.0),
+                    note(120.0, 120.0, 26, 0.0, WaveType.SINE),
+                    note(1396.0 * p, 1760.0 * p, 48, 0.26, WaveType.BELL),
+                    note(1760.0 * p, 1396.0 * p, 48, 0.26, WaveType.BELL),
+                    note(1760.0 * p, 2093.0 * p, 64, 0.28, WaveType.BELL)
+                )
+            )
+            SfxType.DEVICE_ALARM_CRITICAL -> SfxVoice(
+                // High-urgency smartwatch/phone critical danger triple-chirp
+                listOf(
+                    note(1760.0 * p, 2093.0 * p, 46, 0.28, WaveType.SQUARE_SOFT),
+                    note(120.0, 120.0, 24, 0.0, WaveType.SINE),
+                    note(1760.0 * p, 2093.0 * p, 46, 0.28, WaveType.SQUARE_SOFT),
+                    note(120.0, 120.0, 24, 0.0, WaveType.SINE),
+                    note(2093.0 * p, 2349.0 * p, 64, 0.30, WaveType.BELL)
+                )
+            )
+            SfxType.CHASER_HEARTBEAT_THUMP -> SfxVoice(
+                // Visceral stereo lub-dub tension thump
+                listOf(
+                    note(112.0 * p, 54.0 * p, 72, 0.34, WaveType.SINE),
+                    note(120.0, 120.0, 68, 0.0, WaveType.SINE),
+                    note(96.0 * p, 46.0 * p, 92, 0.30, WaveType.SINE)
+                )
+            )
         }
+        val voice = if (clampedPan != 0f) rawVoice.copy(pan = clampedPan) else rawVoice
         pendingVoices.offer(voice)
         ensureRunning()
     }
@@ -701,9 +958,9 @@ class GameAudioEngine {
             try {
                 val minBuf = AudioTrack.getMinBufferSize(
                     sampleRate,
-                    AudioFormat.CHANNEL_OUT_MONO,
+                    AudioFormat.CHANNEL_OUT_STEREO,
                     AudioFormat.ENCODING_PCM_16BIT
-                ).coerceAtLeast(chunkSamples * 4)
+                ).coerceAtLeast(chunkSamples * 8)
 
                 track = AudioTrack.Builder()
                     .setAudioAttributes(
@@ -716,48 +973,67 @@ class GameAudioEngine {
                         AudioFormat.Builder()
                             .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                             .setSampleRate(sampleRate)
-                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
                             .build()
                     )
                     .setTransferMode(AudioTrack.MODE_STREAM)
-                    .setBufferSizeInBytes(maxOf(minBuf, chunkSamples * 4))
+                    .setBufferSizeInBytes(maxOf(minBuf, chunkSamples * 8))
                     .build()
 
                 track.play()
 
-                val pcm = ShortArray(chunkSamples)
+                // Interleaved stereo PCM buffer (L, R, L, R, ...)
+                val pcm = ShortArray(chunkSamples * 2)
                 val rng = Random(1337)
                 var musicStep = 0
                 var sampleInStep = 0
                 var bassPhase = 0.0
                 var leadPhase = 0.0
                 val chordPhases = DoubleArray(3)
-                var rainFilterState = 0.0
+                var rainFilterL = 0.0
+                var rainFilterR = 0.0
+                var sirenLfoPhase = 0.0
+                var sirenCarrierPhase = 0.0
+                var heartbeatSampleAcc = 0
+                var currentTension = 0.0
+                var currentPan = 0.0
 
                 var currentDuckGain = 1.0
 
                 while (isActive && appInForeground && (musicEnabled || sfxEnabled || voicesEnabled)) {
-                    // Drain newly queued SFX/Voice voices into active list (cap polyphony at 10)
+                    // Drain newly queued SFX/Voice voices into active list (cap polyphony at 12)
                     while (true) {
                         val next = pendingVoices.poll() ?: break
-                        if (activeVoices.size >= 10) activeVoices.removeAt(0)
+                        if (activeVoices.size >= 12) activeVoices.removeAt(0)
                         activeVoices.add(next)
                     }
                     val targetDuck = if (System.currentTimeMillis() < duckUntilMs) 0.36 else 1.0
                     currentDuckGain += (targetDuck - currentDuckGain) * 0.22
 
+                    val targetTension = proximityTension.toDouble()
+                    val targetPan = proximityPan.toDouble()
+                    currentTension += (targetTension - currentTension) * 0.18
+                    currentPan += (targetPan - currentPan) * 0.22
+                    val chaserTone = proximityChaserTone
+
                     val currentMood = mood
+                    val tensionBpmBoost = if (currentMood == MusicMood.CITY_CHASE || currentMood == MusicMood.BOSS_BATTLE) {
+                        currentTension * 16.0
+                    } else {
+                        0.0
+                    }
                     val bpm = when (currentMood) {
                         MusicMood.LOBBY_HOME -> 102.0
-                        MusicMood.CITY_CHASE -> 128.0 * speedScale + if (caroTense) 9.0 else 0.0
-                        MusicMood.BOSS_BATTLE -> 144.0 * speedScale + if (caroTense) 10.0 else 0.0
+                        MusicMood.CITY_CHASE -> 128.0 * speedScale + (if (caroTense) 7.0 else 0.0) + tensionBpmBoost
+                        MusicMood.BOSS_BATTLE -> 144.0 * speedScale + (if (caroTense) 8.0 else 0.0) + tensionBpmBoost
                         MusicMood.GROUNDED_CHORE -> 118.0
                         MusicMood.GAME_OVER -> 88.0
                     }
                     val samplesPerStep = ((sampleRate * (60.0 / bpm / 2.0)).toInt()).coerceIn(1400, 12000)
 
                     for (i in 0 until chunkSamples) {
-                        var sampleMix = 0.0
+                        var leftMix = 0.0
+                        var rightMix = 0.0
 
                         // --- 1. Procedural Background Music Synthesis ---
                         if (musicEnabled) {
@@ -870,11 +1146,13 @@ class GameAudioEngine {
                                 musicSample += (rng.nextDouble() * 2.0 - 1.0) * hatEnv * 0.055
                             }
 
-                            sampleMix += musicSample * 0.62 * currentDuckGain
+                            val musicOut = musicSample * 0.62 * currentDuckGain
+                            leftMix += musicOut
+                            rightMix += musicOut
                             sampleInStep++
                         }
 
-                        // --- 2. Polyphonic Synthetic Sound Effects & Cartoon Voice Mixing ---
+                        // --- 2. Polyphonic Spatialized Sound Effects & Cartoon Voice Mixing ---
                         if ((sfxEnabled || voicesEnabled) && activeVoices.isNotEmpty()) {
                             var vIdx = activeVoices.size - 1
                             while (vIdx >= 0) {
@@ -916,7 +1194,12 @@ class GameAudioEngine {
                                         }
                                     }
                                     val noise = if (curNote.noiseAmount > 0.0) (rng.nextDouble() * 2.0 - 1.0) * curNote.noiseAmount else 0.0
-                                    sampleMix += (rawWave + noise) * env * curNote.volume
+                                    val sampleVal = (rawWave + noise) * env * curNote.volume
+                                    val pNorm = voice.pan.toDouble().coerceIn(-1.0, 1.0)
+                                    val gainL = (1.0 - pNorm * 0.48).coerceIn(0.42, 1.32)
+                                    val gainR = (1.0 + pNorm * 0.48).coerceIn(0.42, 1.32)
+                                    leftMix += sampleVal * gainL
+                                    rightMix += sampleVal * gainR
                                 }
 
                                 voice.sampleInNote++
@@ -933,18 +1216,67 @@ class GameAudioEngine {
                             activeVoices.clear()
                         }
 
-                        // --- 3. Subtle Soft-Filtered Rain Ambience Bed ---
-                        val rainLvl = rainAmbienceLevel
-                        if (sfxEnabled && rainLvl > 0.02f) {
-                            val white = rng.nextDouble() * 2.0 - 1.0
-                            // One-pole low-pass filter for warm cozy rain patter
-                            rainFilterState = rainFilterState * 0.84 + white * 0.16
-                            sampleMix += rainFilterState * rainLvl * 0.12
+                        // --- 3. Enveloping Stereo Proximity Tension Bed (Dynamic Siren + Heartbeat) ---
+                        if (sfxEnabled && currentTension > 0.30 && (currentMood == MusicMood.CITY_CHASE || currentMood == MusicMood.BOSS_BATTLE)) {
+                            val tensionNorm = ((currentTension - 0.30) / 0.70).coerceIn(0.0, 1.0)
+                            // Chaser-specific stereo sweeping siren swell
+                            val lfoHz = 0.85 + tensionNorm * 1.95
+                            sirenLfoPhase += 2.0 * PI * lfoHz / sampleRate
+                            if (sirenLfoPhase > 2.0 * PI) sirenLfoPhase -= 2.0 * PI
+                            val lfoWave = sin(sirenLfoPhase)
+                            val sirenHz = when (chaserTone) {
+                                1 -> 680.0 + lfoWave * 210.0 // La Nutrióloga: energetic cardio emergency wail
+                                2 -> if (lfoWave >= 0.0) 840.0 else 610.0 // La Canívare: urgent school alarm klaxon
+                                else -> 590.0 + lfoWave * 180.0 // Caro: WiFi Control patrol cartoon siren
+                            }
+                            sirenCarrierPhase += 2.0 * PI * sirenHz / sampleRate
+                            if (sirenCarrierPhase > 2.0 * PI) sirenCarrierPhase -= 2.0 * PI
+                            val sirenTone = sin(sirenCarrierPhase) * 0.72 + sin(sirenCarrierPhase * 2.0) * 0.18
+                            val sirenVol = tensionNorm * tensionNorm * 0.135 * currentDuckGain
+                            // Subtle stereo rotation around the chaser's actual lane pan!
+                            val dynPan = (currentPan + sin(sirenLfoPhase * 0.5) * 0.32).coerceIn(-1.0, 1.0)
+                            leftMix += sirenTone * sirenVol * (1.0 - dynPan * 0.45)
+                            rightMix += sirenTone * sirenVol * (1.0 + dynPan * 0.45)
+
+                            // Accelerating double-thump heartbeat pulse at high danger
+                            if (currentTension > 0.42) {
+                                val hbNorm = ((currentTension - 0.42) / 0.58).coerceIn(0.0, 1.0)
+                                val hbBpm = 88.0 + hbNorm * 72.0
+                                val hbPeriodSamples = ((sampleRate * 60.0) / hbBpm).toInt().coerceAtLeast(4500)
+                                heartbeatSampleAcc = (heartbeatSampleAcc + 1) % hbPeriodSamples
+                                val tBeat = heartbeatSampleAcc.toDouble() / sampleRate
+                                var hbSample = 0.0
+                                if (tBeat < 0.075) {
+                                    hbSample = sin(2.0 * PI * (72.0 - 180.0 * tBeat).coerceAtLeast(44.0) * tBeat) * exp(-34.0 * tBeat)
+                                } else if (tBeat in 0.135..0.210) {
+                                    val t2 = tBeat - 0.135
+                                    hbSample = sin(2.0 * PI * (64.0 - 150.0 * t2).coerceAtLeast(40.0) * t2) * exp(-38.0 * t2) * 0.78
+                                }
+                                val hbOut = hbSample * (0.14 + hbNorm * 0.16) * currentDuckGain
+                                leftMix += hbOut
+                                rightMix += hbOut
+                            }
                         }
 
-                        // Soft-limit with tanh so overlapping music + SFX never clip harshly
-                        val limited = tanh(sampleMix * 1.15)
-                        pcm[i] = (limited * 14500.0).toInt()
+                        // --- 4. Subtle Soft-Filtered Stereo Rain Ambience Bed ---
+                        val rainLvl = rainAmbienceLevel
+                        if (sfxEnabled && rainLvl > 0.02f) {
+                            val whiteL = rng.nextDouble() * 2.0 - 1.0
+                            val whiteR = rng.nextDouble() * 2.0 - 1.0
+                            rainFilterL = rainFilterL * 0.84 + whiteL * 0.16
+                            rainFilterR = rainFilterR * 0.84 + whiteR * 0.16
+                            leftMix += rainFilterL * rainLvl * 0.12
+                            rightMix += rainFilterR * rainLvl * 0.12
+                        }
+
+                        // Soft-limit each stereo channel with tanh so overlapping music + SFX + sirens never clip
+                        val limitedL = tanh(leftMix * 1.15)
+                        val limitedR = tanh(rightMix * 1.15)
+                        val outIdx = i * 2
+                        pcm[outIdx] = (limitedL * 14500.0).toInt()
+                            .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                            .toShort()
+                        pcm[outIdx + 1] = (limitedR * 14500.0).toInt()
                             .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
                             .toShort()
                     }

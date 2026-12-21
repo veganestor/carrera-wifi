@@ -56,6 +56,18 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     private var chaserAbilityCooldownSec = 9.5f
     private var bossPassiveDamageAcc = 0f
     private var hasAppliedInitialSelection = false
+    private var chaserBanterTimer = 8.5f
+    private var chaserFootstepCooldown = 0f
+    private var proximityRadarCooldown = 0f
+    private var proximitySirenCooldown = 0f
+    private var deviceRingAlertCooldown = 0f
+    private var criticalDeviceAlarmCooldown = 0f
+    private var deadZoneAlertCooldown = 0f
+    private var footstepSideToggle = false
+    private var wasInCriticalProximity = false
+    private var lowEnergyWarned = false
+    private var lowVehicleBatteryWarned = false
+    private var tripReactionToggle = false
 
     // Saved & live challenge tracking state
     private var currentDayKey = MissionCatalog.currentDayKey()
@@ -364,6 +376,53 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun speakChaserVehicleReaction(
+        chaser: ChaserType,
+        vehicle: EscapeVehicleType,
+        forceImmediate: Boolean = false
+    ) {
+        val bubble = voiceEngine.triggerChaserVehicleReaction(
+            chaser = chaser,
+            vehicle = vehicle,
+            forceImmediate = forceImmediate
+        ) ?: return
+
+        _uiState.update { it.copy(activeVoiceBubble = bubble) }
+        voiceBubbleJob?.cancel()
+        voiceBubbleJob = viewModelScope.launch {
+            delay((bubble.durationSec * 1000L).toLong())
+            _uiState.update { current ->
+                if (current.activeVoiceBubble?.id == bubble.id) {
+                    current.copy(activeVoiceBubble = null)
+                } else {
+                    current
+                }
+            }
+        }
+    }
+
+    private fun chaserPitchScale(chaser: ChaserType): Float = when (chaser) {
+        ChaserType.CARO -> 1.04f
+        ChaserType.LA_NUTRIOLOGA -> 1.18f
+        ChaserType.LA_CANIVARE -> 0.86f
+    }
+
+    private fun chaserToneIndex(chaser: ChaserType): Int = when (chaser) {
+        ChaserType.CARO -> 0
+        ChaserType.LA_NUTRIOLOGA -> 1
+        ChaserType.LA_CANIVARE -> 2
+    }
+
+    private fun playLaneMoveSfx(state: GameUiState, pitchScale: Float) {
+        val activeVehicle = if (state.activeVehicleState.isRiding) state.activeVehicleState.vehicle else null
+        when (activeVehicle) {
+            EscapeVehicleType.ELECTRIC_SCOOTER -> audioEngine.playSfx(SfxType.SCOOTER_ZAP, pitchScale = pitchScale)
+            EscapeVehicleType.BICYCLE -> audioEngine.playSfx(SfxType.BIKE_BELL_RING, pitchScale = pitchScale)
+            EscapeVehicleType.COMPACT_CAR -> audioEngine.playSfx(SfxType.CAR_HORN_HONK, pitchScale = pitchScale)
+            null -> audioEngine.playSfx(SfxType.LANE_SWIPE, pitchScale = pitchScale)
+        }
+    }
+
     fun selectRunner(character: FamilyCharacter) {
         if (!character.isPlayableRunner) return
         hasAppliedInitialSelection = true
@@ -579,7 +638,9 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                     .takeLast(96)
             )
         }
-        speakReaction(vehicle.owner, VoiceReactionEvent.POWERUP_TURBO, forceImmediate = true)
+        lowVehicleBatteryWarned = false
+        audioEngine.playSfx(SfxType.CHASER_GRUMBLE, pitchScale = chaserPitchScale(state.activeChaser))
+        speakChaserVehicleReaction(state.activeChaser, vehicle, forceImmediate = true)
     }
 
     fun activateCharacterAbility() {
@@ -587,6 +648,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         if (state.phase != GamePhase.RUNNING) return
         if (state.isRunnerAbilityBlockedByCaro) {
             audioEngine.playSfx(SfxType.QUIZ_WRONG, pitchScale = 1.15f)
+            audioEngine.playSfx(SfxType.CHASER_LAUGH, pitchScale = chaserPitchScale(ChaserType.CARO))
+            speakChaserReaction(ChaserType.CARO, VoiceReactionEvent.CHASER_MOCK_TRIP)
             _uiState.update { current ->
                 current.copy(
                     toasts = current.toasts + FloatingToast(
@@ -1147,6 +1210,9 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         )
         val rainLevel = if (state.phase == GamePhase.RUNNING) state.activeWeather.rainIntensity else 0f
         audioEngine.setRainAmbience(rainLevel)
+        if (state.phase != GamePhase.RUNNING) {
+            audioEngine.updateProximityTension(0f, 0f, chaserToneIndex(state.activeChaser))
+        }
     }
 
     fun openShop() {
@@ -1403,8 +1469,21 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             activeStage != null && activeStage.stageNumber >= 2 -> 7.0f
             else -> 11.5f
         }
+        chaserBanterTimer = 8.0f
+        chaserFootstepCooldown = 0f
+        proximityRadarCooldown = 0f
+        proximitySirenCooldown = 0f
+        deviceRingAlertCooldown = 0f
+        criticalDeviceAlarmCooldown = 0f
+        deadZoneAlertCooldown = 0f
+        footstepSideToggle = false
+        wasInCriticalProximity = false
+        lowEnergyWarned = false
+        lowVehicleBatteryWarned = false
+        tripReactionToggle = false
+        audioEngine.updateProximityTension(0f, 0f, chaserToneIndex(activeChaser))
 
-        audioEngine.playSfx(if (isBossStart) SfxType.BOSS_INTRO else SfxType.CHASER_APPEAR)
+        audioEngine.playSfx(if (isBossStart) SfxType.BOSS_INTRO else SfxType.RUN_START_WHISTLE)
 
         val weatherPref = currentState.weatherPreference
         val initialWeather = weatherPref.forcedWeather ?: WeatherCondition.SUNNY_DAY
@@ -1522,7 +1601,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         if (state.phase != GamePhase.RUNNING) return
         val nextLane = (state.playerLane - 1).coerceIn(0, 2)
         if (nextLane != state.playerLane) {
-            audioEngine.playSfx(SfxType.LANE_SWIPE, pitchScale = 0.94f)
+            playLaneMoveSfx(state, pitchScale = 0.94f)
             _uiState.update { it.copy(playerLane = nextLane) }
         }
     }
@@ -1532,7 +1611,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         if (state.phase != GamePhase.RUNNING) return
         val nextLane = (state.playerLane + 1).coerceIn(0, 2)
         if (nextLane != state.playerLane) {
-            audioEngine.playSfx(SfxType.LANE_SWIPE, pitchScale = 1.08f)
+            playLaneMoveSfx(state, pitchScale = 1.08f)
             _uiState.update { it.copy(playerLane = nextLane) }
         }
     }
@@ -1543,7 +1622,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         val target = lane.coerceIn(0, 2)
         if (target != state.playerLane) {
             val pitch = if (target > state.playerLane) 1.08f else 0.94f
-            audioEngine.playSfx(SfxType.LANE_SWIPE, pitchScale = pitch)
+            playLaneMoveSfx(state, pitchScale = pitch)
             _uiState.update { it.copy(playerLane = target) }
         }
     }
@@ -2068,6 +2147,12 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                             elapsedRidingSec = elapsed
                         )
                     } else {
+                        if (pct <= 22f && !lowVehicleBatteryWarned) {
+                            lowVehicleBatteryWarned = true
+                            audioEngine.playSfx(SfxType.VEHICLE_LOW_BATTERY)
+                        } else if (pct > 32f) {
+                            lowVehicleBatteryWarned = false
+                        }
                         nextVehicleState = nextVehicleState.copy(
                             remainingSec = rem,
                             energyPercent = pct,
@@ -2239,6 +2324,9 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                         caroDistance = (caroDistance + 3.5f).coerceAtMost(100f)
                         val comboPitch = 1f + minOf(combo, 8) * 0.055f
                         audioEngine.playSfx(SfxType.PHONE_PICKUP, pitchScale = comboPitch)
+                        if (combo == 3 || combo == 5 || combo == 8 || (combo >= 10 && combo % 5 == 0)) {
+                            audioEngine.playSfx(SfxType.COMBO_STREAK, pitchScale = (0.95f + minOf(combo, 12) * 0.04f))
+                        }
                         newParticles += ParticleEmitter.emitPhonePickup(updated.lane.toFloat(), playerY, isGolden = false)
                         newToasts += FloatingToast(
                             id = nextToastId++,
@@ -2413,10 +2501,13 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                                 )
                                 audioEngine.playSfx(SfxType.BOSS_HIT, pitchScale = 1.1f)
                             } else {
-                                audioEngine.playSfx(SfxType.ESCAPE_CHEER, pitchScale = 1.15f)
+                                audioEngine.playSfx(SfxType.BOING_SPRING, pitchScale = 1.08f)
+                                audioEngine.playSfx(SfxType.NEAR_MISS_WHOOSH, pitchScale = 1.12f)
                             }
-                            if (Random.nextFloat() < 0.35f) {
-                                speakChaserReaction(chaser, VoiceReactionEvent.CHASER_ESCAPE)
+                            if (Random.nextFloat() < 0.48f) {
+                                audioEngine.playSfx(SfxType.CHASER_GRUMBLE, pitchScale = chaserPitchScale(chaser))
+                                val ev = if (Random.nextBoolean()) VoiceReactionEvent.CHASER_NEAR_MISS_REACT else VoiceReactionEvent.CHASER_ESCAPE
+                                speakChaserReaction(chaser, ev)
                             }
                             newParticles += ParticleEmitter.emitJumpTakeoff(newVisualLane, playerY)
                             newToasts += FloatingToast(
@@ -2459,10 +2550,13 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                                 )
                                 audioEngine.playSfx(SfxType.BOSS_HIT, pitchScale = 1.05f)
                             } else {
+                                audioEngine.playSfx(SfxType.NEAR_MISS_WHOOSH, pitchScale = 0.96f)
                                 audioEngine.playSfx(SfxType.ESCAPE_CHEER, pitchScale = 1.05f)
                             }
-                            if (Random.nextFloat() < 0.35f) {
-                                speakChaserReaction(chaser, VoiceReactionEvent.CHASER_ESCAPE)
+                            if (Random.nextFloat() < 0.48f) {
+                                audioEngine.playSfx(SfxType.CHASER_GRUMBLE, pitchScale = chaserPitchScale(chaser))
+                                val ev = if (Random.nextBoolean()) VoiceReactionEvent.CHASER_NEAR_MISS_REACT else VoiceReactionEvent.CHASER_ESCAPE
+                                speakChaserReaction(chaser, ev)
                             }
                             newParticles += ParticleEmitter.emitSlideSparks(newVisualLane, playerY)
                             newToasts += FloatingToast(
@@ -2487,6 +2581,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                             nextChaserFrustrated = maxOf(nextChaserFrustrated, 1.15f)
                             nextPlayerCelebrate = maxOf(nextPlayerCelebrate, 0.55f)
                             audioEngine.playSfx(SfxType.VEHICLE_ARMOR_SMASH)
+                            audioEngine.playSfx(SfxType.CHASER_GRUMBLE, pitchScale = chaserPitchScale(chaser))
+                            speakChaserReaction(chaser, VoiceReactionEvent.CHASER_FRUSTRATED_BY_TRICK)
                             newParticles += ParticleEmitter.emitShieldImpact(newVisualLane, playerY, isClutchCaroBlock = false)
                             newToasts += FloatingToast(
                                 id = nextToastId++,
@@ -2563,8 +2659,10 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                                 SfxType.OBSTACLE_HIT
                             }
                             audioEngine.playSfx(hitSfx)
+                            tripReactionToggle = !tripReactionToggle
                             if (updated.obstacleTheme == ObstacleTheme.NUTRITION_SNACK) {
                                 nextChaserSurge = 2.0f
+                                audioEngine.playSfx(SfxType.CHASER_LAUGH, pitchScale = chaserPitchScale(chaser))
                                 speakChaserReaction(chaser, VoiceReactionEvent.SNACK_TEMPTATION)
                             } else if (chaser == ChaserType.CARO) {
                                 // Caro accelerates progressively on repeated mistakes and emits fictional in-game alert!
@@ -2572,12 +2670,22 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                                 nextChaserSurge = maxOf(nextChaserSurge, 2.2f + nextCaroMistakeStreak * 0.65f)
                                 nextCaroNotifications += createCaroNotification()
                                 audioEngine.playSfx(SfxType.CARO_NOTIFICATION)
-                                speakReaction(runner, VoiceReactionEvent.OBSTACLE_HIT)
+                                if (tripReactionToggle) {
+                                    audioEngine.playSfx(SfxType.CHASER_LAUGH, pitchScale = chaserPitchScale(chaser))
+                                    speakChaserReaction(chaser, VoiceReactionEvent.CHASER_MOCK_TRIP)
+                                } else {
+                                    speakReaction(runner, VoiceReactionEvent.OBSTACLE_HIT)
+                                }
                             } else {
                                 if (chaser == ChaserType.LA_CANIVARE) {
                                     nextChaserSurge = 2.2f
                                 }
-                                speakReaction(runner, VoiceReactionEvent.OBSTACLE_HIT)
+                                if (tripReactionToggle || updated.obstacleTheme == ObstacleTheme.SCHOOL_HOMEWORK) {
+                                    audioEngine.playSfx(SfxType.CHASER_LAUGH, pitchScale = chaserPitchScale(chaser))
+                                    speakChaserReaction(chaser, VoiceReactionEvent.CHASER_MOCK_TRIP)
+                                } else {
+                                    speakReaction(runner, VoiceReactionEvent.OBSTACLE_HIT)
+                                }
                             }
                             newToasts += FloatingToast(
                                 id = nextToastId++,
@@ -2681,6 +2789,12 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             chaserAbilityCooldownSec = if (isBossActive) 10.5f else ability.cooldownSec
             spawnChaserAbilitySequence(movedEntities, chaser, isBossActive)
             audioEngine.playSfx(SfxType.CHASER_ABILITY)
+            audioEngine.playSfx(SfxType.CHASER_WHISTLE, pitchScale = chaserPitchScale(chaser))
+            audioEngine.playSfx(
+                SfxType.PROXIMITY_SIREN_BURST,
+                pitchScale = chaserPitchScale(chaser),
+                pan = ((newCaroVisualLane - newVisualLane) * 0.65f).coerceIn(-0.85f, 0.85f)
+            )
             if (nextQuickChallenge == null) {
                 nextQuickChallenge = CampaignCatalog.createQuickChallenge(
                     id = nextChallengeId++,
@@ -2763,6 +2877,19 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             caroDistance = (caroDistance - caroClosingRate).coerceAtLeast(0f)
         }
 
+        // Enveloping Stereo Proximity Soundscape (sirens, radar pings, accelerated footsteps, device alerts)
+        val chaserPan = ((newCaroVisualLane - newVisualLane) * 0.65f).coerceIn(-0.85f, 0.85f)
+        val rawProximityTension = if (isStealthActive) {
+            0f
+        } else {
+            (((46f - caroDistance) / 38f) + if (nextChaserSurge > 0f && caroDistance < 44f) 0.12f else 0f).coerceIn(0f, 1f)
+        }
+        audioEngine.updateProximityTension(
+            tension = rawProximityTension,
+            pan = chaserPan,
+            chaserToneIndex = chaserToneIndex(chaser)
+        )
+
         val caroDraining = caroDistance < 44f && shieldSec <= 0f && speedBoostSec <= 0f && !isStealthActive && !isCoffeeActive
         if (caroDraining && nextInvuln <= 0f) {
             val proximityFactor = ((44f - caroDistance) / 44f).coerceIn(0.15f, 1f)
@@ -2770,7 +2897,93 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             energy = (energy - momDrain).coerceAtLeast(0f)
             if (caroVoiceTauntCooldown <= 0f) {
                 caroVoiceTauntCooldown = 6.2f
+                audioEngine.playSfx(SfxType.CHASER_WHISTLE, pitchScale = chaserPitchScale(chaser), pan = chaserPan)
                 speakChaserReaction(chaser, VoiceReactionEvent.CARO_CLOSE_TAUNT)
+            }
+        }
+
+        // Device Wi-Fi Drop Alert when entering a Dead Zone or chaser begins draining signal
+        deadZoneAlertCooldown = (deadZoneAlertCooldown - dt).coerceAtLeast(0f)
+        if ((inDead || (caroDraining && !state.caroDrainingEnergy)) && deadZoneAlertCooldown <= 0f) {
+            deadZoneAlertCooldown = 3.0f
+            audioEngine.playSfx(SfxType.DEVICE_WIFI_DROP_ALERT, pitchScale = 1.0f, pan = chaserPan * 0.4f)
+        }
+
+        // Low-energy warning beep (with hysteresis so it never spams)
+        if (energy < 25f && !lowEnergyWarned) {
+            lowEnergyWarned = true
+            audioEngine.playSfx(SfxType.LOW_ENERGY_BEEP)
+        } else if (energy > 36f) {
+            lowEnergyWarned = false
+        }
+
+        // Escalating proximity siren burst, radar warning pings, accelerated footsteps, and phone alerts
+        proximitySirenCooldown = (proximitySirenCooldown - dt).coerceAtLeast(0f)
+        proximityRadarCooldown = (proximityRadarCooldown - dt).coerceAtLeast(0f)
+        chaserFootstepCooldown = (chaserFootstepCooldown - dt).coerceAtLeast(0f)
+        deviceRingAlertCooldown = (deviceRingAlertCooldown - dt).coerceAtLeast(0f)
+        criticalDeviceAlarmCooldown = (criticalDeviceAlarmCooldown - dt).coerceAtLeast(0f)
+
+        val inCriticalProximity = caroDistance < 26f && !isStealthActive
+        if (inCriticalProximity && !wasInCriticalProximity) {
+            wasInCriticalProximity = true
+            proximitySirenCooldown = 4.2f
+            audioEngine.playSfx(SfxType.PROXIMITY_SIREN_BURST, pitchScale = chaserPitchScale(chaser), pan = chaserPan)
+            audioEngine.playSfx(SfxType.CHASER_HEARTBEAT_THUMP, pitchScale = 1.08f)
+        } else if (caroDistance > 33f || isStealthActive) {
+            wasInCriticalProximity = false
+        } else if (caroDistance < 24f && !isStealthActive && proximitySirenCooldown <= 0f) {
+            proximitySirenCooldown = 4.2f
+            audioEngine.playSfx(
+                SfxType.PROXIMITY_SIREN_BURST,
+                pitchScale = chaserPitchScale(chaser) * (1.0f + rawProximityTension * 0.14f),
+                pan = chaserPan
+            )
+        }
+
+        // Proximity radar sensor ping that speeds up and rises in pitch as chaser nears
+        if (caroDistance < 42f && !isStealthActive && proximityRadarCooldown <= 0f) {
+            val closeness = ((42f - caroDistance) / 34f).coerceIn(0f, 1f)
+            proximityRadarCooldown = (1.30f - closeness * 0.96f).coerceIn(0.34f, 1.30f)
+            audioEngine.playSfx(
+                SfxType.PROXIMITY_RADAR_PING,
+                pitchScale = 0.96f + closeness * 0.52f,
+                pan = chaserPan
+            )
+        }
+
+        // Accelerated pounding footsteps with alternating stereo stride as chaser closes in
+        if (caroDistance < 38f && !isStealthActive && chaserFootstepCooldown <= 0f) {
+            val closeness = ((38f - caroDistance) / 30f).coerceIn(0f, 1f)
+            chaserFootstepCooldown = (0.62f - closeness * 0.41f).coerceIn(0.21f, 0.62f)
+            footstepSideToggle = !footstepSideToggle
+            val stridePan = (chaserPan + if (footstepSideToggle) -0.22f else 0.22f).coerceIn(-0.95f, 0.95f)
+            val footSfx = if (caroDistance < 24f) SfxType.CHASER_FOOTSTEPS_FAST else SfxType.CHASER_FOOTSTEPS_CLOSE
+            audioEngine.playSfx(
+                footSfx,
+                pitchScale = chaserPitchScale(chaser) * (0.98f + closeness * 0.24f),
+                pan = stridePan
+            )
+        }
+
+        // Smartphone vibrate/ring device alert when chaser gets close
+        if (caroDistance < 32f && !isStealthActive && deviceRingAlertCooldown <= 0f) {
+            deviceRingAlertCooldown = 4.8f
+            audioEngine.playSfx(SfxType.DEVICE_RING_VIBRATE, pitchScale = chaserPitchScale(chaser), pan = chaserPan * 0.35f)
+        }
+
+        // Critical smartwatch/phone danger alarm when capture is imminent
+        if (caroDistance < 16f && !isStealthActive && criticalDeviceAlarmCooldown <= 0f) {
+            criticalDeviceAlarmCooldown = 2.2f
+            audioEngine.playSfx(SfxType.DEVICE_ALARM_CRITICAL, pitchScale = 1.12f, pan = chaserPan * 0.3f)
+        }
+
+        // Periodic funny mid-chase chaser banter so chases feel lively and comedic
+        chaserBanterTimer -= dt
+        if (chaserBanterTimer <= 0f) {
+            chaserBanterTimer = 9.5f + Random.nextFloat() * 3.5f
+            if (state.activeVoiceBubble == null) {
+                speakChaserReaction(chaser, VoiceReactionEvent.CHASER_FUNNY_BANTER)
             }
         }
 
@@ -2806,7 +3019,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             nextChaserFrustrated = 1.5f
             nextPlayerCelebrate = 0.90f
             audioEngine.playSfx(SfxType.SHIELD_BREAK)
-            speakReaction(runner, VoiceReactionEvent.POWERUP_SHIELD)
+            audioEngine.playSfx(SfxType.CHASER_GRUMBLE, pitchScale = chaserPitchScale(chaser))
+            speakChaserReaction(chaser, VoiceReactionEvent.CHASER_FRUSTRATED_BY_TRICK)
             newParticles += ParticleEmitter.emitShieldImpact(newVisualLane, playerY + 0.06f, isClutchCaroBlock = true)
             newToasts += FloatingToast(
                 id = nextToastId++,
@@ -2845,6 +3059,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 val order = WeatherCondition.dynamicCycleOrder
                 val nextIdx = (order.indexOf(nextWeather) + 1) % order.size
                 nextWeather = order[nextIdx]
+                audioEngine.playSfx(SfxType.WEATHER_SHIFT)
                 newToasts += FloatingToast(
                     id = nextToastId++,
                     text = nextWeather.toastMessage,
@@ -3214,4 +3429,16 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
     }
+
+    internal fun setChaserDistanceForTest(distance: Float, chaserVisualLane: Float = 1f) {
+        _uiState.update {
+            it.copy(
+                caroDistance = distance.coerceIn(0f, 100f),
+                caroVisualLane = chaserVisualLane.coerceIn(0f, 2f),
+                invulnerableSec = 0f
+            )
+        }
+    }
+
+    internal fun getProximityTensionForTest(): Float = audioEngine.getProximityTensionSnapshot()
 }

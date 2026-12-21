@@ -243,10 +243,11 @@ fun CaroProximityBar(
 ) {
     // 0m = chaser caught you (bar full danger), 100m = safe
     val dangerFraction = (1f - (caroDistance / 100f)).coerceIn(0f, 1f)
+    val isCritical = caroDistance < 26f
     val dangerColor by animateColorAsState(
         targetValue = when {
-            caroDistance < 30f -> EnergyLow
-            caroDistance < 55f -> EnergyMid
+            isCritical -> EnergyLow
+            caroDistance < 42f -> EnergyMid
             else -> chaser.accentColor.copy(alpha = 0.88f)
         },
         label = "caro_bar_color"
@@ -269,10 +270,14 @@ fun CaroProximityBar(
                     modifier = Modifier.size(16.dp)
                 )
                 Text(
-                    text = if (caroDistance < 32f) "¡${chaser.shortName} muy cerca!" else "${chaser.shortName} atrás",
+                    text = when {
+                        isCritical -> "🚨 ¡${chaser.shortName} AL LÍMITE!"
+                        caroDistance < 38f -> "¡${chaser.shortName} muy cerca!"
+                        else -> "${chaser.shortName} atrás"
+                    },
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (caroDistance < 32f) EnergyLow else Color.White,
-                    fontWeight = FontWeight.Bold
+                    color = if (isCritical) EnergyLow else Color.White,
+                    fontWeight = if (isCritical) FontWeight.ExtraBold else FontWeight.Bold
                 )
             }
             Text(
@@ -288,7 +293,11 @@ fun CaroProximityBar(
                 .height(12.dp)
                 .clip(RoundedCornerShape(8.dp))
                 .background(Color.Black.copy(alpha = 0.45f))
-                .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(8.dp))
+                .border(
+                    width = if (isCritical) 1.5.dp else 1.dp,
+                    color = if (isCritical) EnergyLow else Color.White.copy(alpha = 0.25f),
+                    shape = RoundedCornerShape(8.dp)
+                )
         ) {
             Box(
                 modifier = Modifier
