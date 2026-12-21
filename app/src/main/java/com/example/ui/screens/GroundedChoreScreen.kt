@@ -49,9 +49,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
-import com.example.game.FamilyCharacter
 import com.example.game.GameUiState
 import com.example.ui.components.CharacterAvatar
+import com.example.ui.components.ChaserAvatar
 import com.example.ui.theme.ArcadeIndigoDark
 import com.example.ui.theme.BerryMom
 import com.example.ui.theme.EnergyHigh
@@ -66,6 +66,7 @@ fun GroundedChoreScreen(
     onTapChore: () -> Unit,
     onResumeAfterChore: () -> Unit
 ) {
+    val chaser = state.activeChaser
     val progress by animateFloatAsState(
         targetValue = (state.choreTapsDone.toFloat() / state.currentChore.requiredTaps.coerceAtLeast(1)).coerceIn(0f, 1f),
         label = "chore_progress"
@@ -126,24 +127,24 @@ fun GroundedChoreScreen(
                 }
 
                 Text(
-                    text = stringResource(id = R.string.grounded_title),
+                    text = chaser.captureTitle,
                     style = MaterialTheme.typography.headlineMedium,
                     color = MangoGold,
                     textAlign = TextAlign.Center
                 )
                 Text(
-                    text = stringResource(id = R.string.grounded_subtitle),
+                    text = chaser.captureSubtitle,
                     style = MaterialTheme.typography.bodyMedium,
                     color = Color.White.copy(alpha = 0.86f),
                     textAlign = TextAlign.Center
                 )
             }
 
-            // Caro supervising the caught family member
+            // Active chaser supervising the caught runner
             Card(
                 shape = RoundedCornerShape(26.dp),
                 colors = CardDefaults.cardColors(containerColor = Color.White.copy(alpha = 0.09f)),
-                border = BorderStroke(1.5.dp, BerryMom.copy(alpha = 0.7f)),
+                border = BorderStroke(1.5.dp, chaser.accentColor.copy(alpha = 0.78f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
@@ -158,18 +159,19 @@ fun GroundedChoreScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            CharacterAvatar(
-                                character = FamilyCharacter.CARO,
+                            ChaserAvatar(
+                                chaser = chaser,
                                 size = 86.dp,
                                 borderWidth = 3.5.dp,
-                                borderColor = BerryMom,
+                                borderColor = chaser.accentColor,
                                 warningGlow = !state.choreCompleted
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                text = "Caro vigilando",
+                                text = chaser.supervisingLabel,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = BerryMom
+                                color = chaser.accentColor,
+                                fontWeight = FontWeight.Bold
                             )
                         }
 
@@ -209,11 +211,11 @@ fun GroundedChoreScreen(
                         }
                     }
 
-                    // Caro's quote
+                    // Chaser quote
                     Surface(
                         shape = RoundedCornerShape(16.dp),
-                        color = BerryMom.copy(alpha = 0.28f),
-                        border = BorderStroke(1.dp, BerryMom)
+                        color = chaser.accentColor.copy(alpha = 0.24f),
+                        border = BorderStroke(1.dp, chaser.accentColor)
                     ) {
                         Text(
                             text = "\"${state.currentChore.caroQuote}\"",
@@ -302,7 +304,7 @@ fun GroundedChoreScreen(
                     }
                 } else {
                     Text(
-                        text = "¡Tarea terminada! Caro te devolvió el celular 📱",
+                        text = chaser.returnedPhoneMessage,
                         style = MaterialTheme.typography.titleMedium,
                         color = EnergyHigh,
                         textAlign = TextAlign.Center

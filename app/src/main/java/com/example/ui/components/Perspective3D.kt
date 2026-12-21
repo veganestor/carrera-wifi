@@ -8,19 +8,19 @@ import kotlin.math.pow
  * the suburban street, towering houses, obstacles, particles, and weather effects.
  */
 object Perspective3D {
-    /** Eye-level horizon line (~35% from top of playfield) — eliminates top-down look. */
-    const val HORIZON_FRAC = 0.35f
+    /** Slightly elevated Subway Surfers behind-the-runner horizon (~33% from top) for clear forward road visibility. */
+    const val HORIZON_FRAC = 0.33f
 
-    /** Strong perspective foreshortening exponent for authentic street depth. */
-    const val DEPTH_EXPONENT = 1.92f
+    /** Deep endless-runner perspective foreshortening exponent for unmistakable forward depth. */
+    const val DEPTH_EXPONENT = 1.88f
 
-    /** Narrow vanishing-point boulevard half-width at horizon -> wide hero avenue at camera bottom. */
-    const val ROAD_TOP_HALF_FRAC = 0.048f
-    const val ROAD_BOT_HALF_FRAC = 0.62f
+    /** Narrow vanishing-point avenue at horizon -> wide 3-lane hero boulevard at bottom camera. */
+    const val ROAD_TOP_HALF_FRAC = 0.052f
+    const val ROAD_BOT_HALF_FRAC = 0.64f
 
     /** Raised concrete sidewalks flanking the 3-lane suburban avenue. */
-    const val WALK_TOP_HALF_FRAC = 0.078f
-    const val WALK_BOT_HALF_FRAC = 0.88f
+    const val WALK_TOP_HALF_FRAC = 0.082f
+    const val WALK_BOT_HALF_FRAC = 0.90f
 
     fun lerpF(start: Float, end: Float, t: Float): Float = start + (end - start) * t
 
@@ -97,6 +97,37 @@ object Perspective3D {
         val x = cx + sideSign * (walkHalfW + yardOffsetFromWalk * roadHalfW)
         val y = gy - heightInRoadWidths * roadHalfW
         return Offset(x, y)
+    }
+
+    /**
+     * Computes the synchronized road Z depth for a repeating road marking / sidewalk slab segment.
+     * Advances 1:1 with `scrollOffset` (in world Z units) from horizon (0f) toward camera (1.08f)
+     * with zero backward jumps or speed mismatch against obstacles.
+     */
+    fun roadSegmentZ(segmentIndex: Int, numSegments: Int, scrollOffset: Float): Float {
+        val phase = ((scrollOffset * numSegments) % 1f + 1f) % 1f
+        return ((segmentIndex + phase) / numSegments.toFloat()).coerceIn(0.01f, 1.08f)
+    }
+
+    /**
+     * Computes continuous back-to-front `(zCenter, stableHouseId)` slots for suburban houses
+     * advancing smoothly from horizon (`zMin`) past the camera (`zMin + zSpan`) at exact 1:1 road speed.
+     * Each house preserves its exact `stableHouseId` across its entire journey with zero wrap snaps.
+     */
+    fun houseSlotPositions(
+        houseSlots: Int,
+        scrollOffset: Float,
+        zMin: Float = 0.04f,
+        zSpan: Float = 1.10f
+    ): List<Pair<Float, Int>> {
+        val worldCoord = (scrollOffset / zSpan) * houseSlots
+        val leadHouseId = kotlin.math.floor(worldCoord.toDouble()).toInt()
+        return (0 until houseSlots).map { slot ->
+            val houseId = leadHouseId - slot
+            val rawZ = (worldCoord - houseId.toFloat()) / houseSlots.toFloat()
+            val zCenter = zMin + rawZ * zSpan
+            zCenter to houseId
+        }.sortedBy { it.first }
     }
 }
 

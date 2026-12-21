@@ -11,11 +11,18 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.game.AccessoryStyle
+import com.example.game.CampaignProgress
 import com.example.game.CharacterLoadout
+import com.example.game.ChaserType
+import com.example.game.EscapeVehicleType
 import com.example.game.FamilyCharacter
+import com.example.game.GameRunMode
 import com.example.game.MissionCatalog
 import com.example.game.MissionProgressStats
 import com.example.game.OutfitStyle
+import com.example.game.VehicleSkinStyle
+import com.example.game.VehicleUpgradeStat
+import com.example.game.VehicleUpgradeState
 import com.example.game.WeatherPreference
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -38,10 +45,21 @@ data class SavedRecords(
     val weatherPreference: WeatherPreference = WeatherPreference.DYNAMIC,
     val soundEnabled: Boolean = true,
     val musicEnabled: Boolean = true,
-    val voicesEnabled: Boolean = true
+    val voicesEnabled: Boolean = true,
+    // Universal Chaser & Campaign Persistence (additive keys — preserves all prior player progress)
+    val selectedRunner: FamilyCharacter = FamilyCharacter.GIULY,
+    val selectedChaser: ChaserType = ChaserType.LA_NUTRIOLOGA,
+    val runMode: GameRunMode = GameRunMode.CAMPAIGN,
+    val campaignProgressMap: Map<ChaserType, CampaignProgress> = ChaserType.entries.associateWith { CampaignProgress(it) },
+    // Vehicle Upgrades & Visual Skins (additive keys — preserves all prior player progress)
+    val vehicleUpgrades: Map<EscapeVehicleType, VehicleUpgradeState> = EscapeVehicleType.entries.associateWith { VehicleUpgradeState(it) },
+    val unlockedVehicleSkinIds: Set<String> = setOf(VehicleSkinStyle.CLASSIC.id)
 )
 
-class GamePreferences(private val context: Context) {
+class GamePreferences(
+    private val context: Context,
+    private val dataStore: DataStore<Preferences> = context.gameDataStore
+) {
     private object Keys {
         val BEST_SCORE = intPreferencesKey("best_score")
         val BEST_LEVEL = intPreferencesKey("best_level")
@@ -74,11 +92,30 @@ class GamePreferences(private val context: Context) {
         val LIFE_SCORE = intPreferencesKey("life_score")
         val CLAIMED_ACHIEVEMENTS = stringSetPreferencesKey("claimed_achievements")
 
+        // Universal Chaser & Independent Campaign keys
+        val SELECTED_RUNNER = stringPreferencesKey("selected_runner_universal")
+        val SELECTED_CHASER = stringPreferencesKey("selected_chaser_universal")
+        val SELECTED_RUN_MODE = stringPreferencesKey("selected_run_mode_universal")
+
         fun outfitKey(character: FamilyCharacter) = stringPreferencesKey("outfit_${character.name.lowercase()}")
         fun accessoryKey(character: FamilyCharacter) = stringPreferencesKey("accessory_${character.name.lowercase()}")
+
+        fun campaignClearedKey(chaser: ChaserType) = intPreferencesKey("campaign_${chaser.id}_cleared")
+        fun campaignMissionsKey(chaser: ChaserType) = intPreferencesKey("campaign_${chaser.id}_missions")
+        fun campaignBossDefeatsKey(chaser: ChaserType) = intPreferencesKey("campaign_${chaser.id}_boss_defeats")
+        fun campaignBestScoreKey(chaser: ChaserType) = intPreferencesKey("campaign_${chaser.id}_best_score")
+        fun campaignCoinsKey(chaser: ChaserType) = intPreferencesKey("campaign_${chaser.id}_coins")
+        fun campaignRewardsKey(chaser: ChaserType) = stringSetPreferencesKey("campaign_${chaser.id}_rewards")
+
+        // Vehicle upgrade & skin keys
+        val UNLOCKED_VEHICLE_SKINS = stringSetPreferencesKey("vehicle_unlocked_skins")
+        fun vehicleStatKey(vehicle: EscapeVehicleType, stat: VehicleUpgradeStat) =
+            intPreferencesKey("vehicle_${vehicle.id}_${stat.id}_lvl")
+        fun vehicleSkinKey(vehicle: EscapeVehicleType) =
+            stringPreferencesKey("vehicle_${vehicle.id}_skin")
     }
 
-    val recordsFlow: Flow<SavedRecords> = context.gameDataStore.data.map { prefs ->
+    val recordsFlow: Flow<SavedRecords> = dataStore.data.map { prefs ->
         val todayKey = MissionCatalog.currentDayKey()
         val storedDateKey = prefs[Keys.DAILY_DATE_KEY]
         val isSameDay = storedDateKey == todayKey
@@ -121,6 +158,36 @@ class GamePreferences(private val context: Context) {
             bestSingleRunScore = bestScore
         )
 
+        val savedRunner = FamilyCharacter.playableFromName(prefs[Keys.SELECTED_RUNNER]) ?: FamilyCharacter.GIULY
+        val savedChaser = ChaserType.fromId(prefs[Keys.SELECTED_CHASER]) ?: ChaserType.forRunner(savedRunner)
+        val savedRunMode = GameRunMode.entries.firstOrNull { it.id == prefs[Keys.SELECTED_RUN_MODE] } ?: GameRunMode.CAMPAIGN
+
+        val campaignProgressMap = ChaserType.entries.associateWith { chaser ->
+            CampaignProgress(
+                chaser = chaser,
+                highestStageCleared = (prefs[Keys.campaignClearedKey(chaser)] ?: 0).coerceIn(0, 4),
+                missionsCompleted = prefs[Keys.campaignMissionsKey(chaser)] ?: 0,
+                bossDefeats = prefs[Keys.campaignBossDefeatsKey(chaser)] ?: 0,
+                bestScore = prefs[Keys.campaignBestScoreKey(chaser)] ?: 0,
+                totalCoinsEarned = prefs[Keys.campaignCoinsKey(chaser)] ?: 0,
+                unlockedRewards = prefs[Keys.campaignRewardsKey(chaser)] ?: emptySet()
+            )
+        }
+
+        val unlockedVehicleSkins = (prefs[Keys.UNLOCKED_VEHICLE_SKINS] ?: emptySet()) +
+            setOf(VehicleSkinStyle.CLASSIC.id)
+        val vehicleUpgrades = EscapeVehicleType.entries.associateWith { v ->
+            VehicleUpgradeState(
+                vehicle = v,
+                energyLevel = (prefs[Keys.vehicleStatKey(v, VehicleUpgradeStat.ENERGY_CAPACITY)] ?: 0).coerceIn(0, 3),
+                rechargeLevel = (prefs[Keys.vehicleStatKey(v, VehicleUpgradeStat.RECHARGE_SPEED)] ?: 0).coerceIn(0, 3),
+                accelerationLevel = (prefs[Keys.vehicleStatKey(v, VehicleUpgradeStat.ACCELERATION)] ?: 0).coerceIn(0, 3),
+                handlingLevel = (prefs[Keys.vehicleStatKey(v, VehicleUpgradeStat.HANDLING)] ?: 0).coerceIn(0, 3),
+                protectionLevel = (prefs[Keys.vehicleStatKey(v, VehicleUpgradeStat.PROTECTION)] ?: 0).coerceIn(0, 3),
+                equippedSkin = VehicleSkinStyle.fromId(prefs[Keys.vehicleSkinKey(v)])
+            )
+        }
+
         SavedRecords(
             bestScore = bestScore,
             bestLevel = bestLevel,
@@ -137,7 +204,13 @@ class GamePreferences(private val context: Context) {
             weatherPreference = WeatherPreference.fromId(prefs[Keys.WEATHER_PREFERENCE]),
             soundEnabled = prefs[Keys.SOUND_ENABLED] ?: true,
             musicEnabled = prefs[Keys.MUSIC_ENABLED] ?: true,
-            voicesEnabled = prefs[Keys.VOICES_ENABLED] ?: true
+            voicesEnabled = prefs[Keys.VOICES_ENABLED] ?: true,
+            selectedRunner = savedRunner,
+            selectedChaser = savedChaser,
+            runMode = savedRunMode,
+            campaignProgressMap = campaignProgressMap,
+            vehicleUpgrades = vehicleUpgrades,
+            unlockedVehicleSkinIds = unlockedVehicleSkins
         )
     }
 
@@ -166,10 +239,11 @@ class GamePreferences(private val context: Context) {
         deltaPowerUps: Int,
         deltaHomeRecharges: Int,
         deltaChores: Int,
-        deltaScore: Int
+        deltaScore: Int,
+        chaserForCampaignScore: ChaserType? = null
     ) {
         val todayKey = MissionCatalog.currentDayKey()
-        context.gameDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             ensureTodayBucket(prefs, todayKey)
 
             val currentScore = prefs[Keys.BEST_SCORE] ?: 0
@@ -181,6 +255,17 @@ class GamePreferences(private val context: Context) {
             if (runLevel > currentLevel) prefs[Keys.BEST_LEVEL] = runLevel
             if (runPhones > currentPhones) prefs[Keys.BEST_PHONES] = runPhones
             if (coinsEarned > 0) prefs[Keys.COINS] = currentCoins + coinsEarned
+
+            if (chaserForCampaignScore != null) {
+                val bestCampaignScore = prefs[Keys.campaignBestScoreKey(chaserForCampaignScore)] ?: 0
+                if (runScore > bestCampaignScore) {
+                    prefs[Keys.campaignBestScoreKey(chaserForCampaignScore)] = runScore
+                }
+                if (coinsEarned > 0) {
+                    prefs[Keys.campaignCoinsKey(chaserForCampaignScore)] =
+                        (prefs[Keys.campaignCoinsKey(chaserForCampaignScore)] ?: 0) + coinsEarned
+                }
+            }
 
             if (deltaPhones > 0) {
                 prefs[Keys.DAILY_PHONES] = (prefs[Keys.DAILY_PHONES] ?: 0) + deltaPhones
@@ -213,8 +298,66 @@ class GamePreferences(private val context: Context) {
         }
     }
 
+    suspend fun saveCampaignStageCompletion(
+        chaser: ChaserType,
+        stageNumber: Int,
+        runScore: Int,
+        totalCoinsEarned: Int,
+        isBossDefeat: Boolean,
+        rewardBadgeId: String?
+    ) {
+        dataStore.edit { prefs ->
+            val clearedKey = Keys.campaignClearedKey(chaser)
+            val prevCleared = prefs[clearedKey] ?: 0
+            if (stageNumber > prevCleared) {
+                prefs[clearedKey] = stageNumber.coerceIn(1, 4)
+            }
+            val missionsKey = Keys.campaignMissionsKey(chaser)
+            prefs[missionsKey] = (prefs[missionsKey] ?: 0) + 1
+
+            if (isBossDefeat) {
+                val bossKey = Keys.campaignBossDefeatsKey(chaser)
+                prefs[bossKey] = (prefs[bossKey] ?: 0) + 1
+            }
+
+            val bestKey = Keys.campaignBestScoreKey(chaser)
+            if (runScore > (prefs[bestKey] ?: 0)) {
+                prefs[bestKey] = runScore
+            }
+
+            if (totalCoinsEarned > 0) {
+                val campCoinsKey = Keys.campaignCoinsKey(chaser)
+                prefs[campCoinsKey] = (prefs[campCoinsKey] ?: 0) + totalCoinsEarned
+            }
+
+            if (!rewardBadgeId.isNullOrBlank()) {
+                val rewardsKey = Keys.campaignRewardsKey(chaser)
+                prefs[rewardsKey] = (prefs[rewardsKey] ?: emptySet()) + rewardBadgeId
+            }
+        }
+    }
+
+    suspend fun setSelectedRunner(runner: FamilyCharacter) {
+        if (!runner.isPlayableRunner) return
+        dataStore.edit { prefs ->
+            prefs[Keys.SELECTED_RUNNER] = runner.name
+        }
+    }
+
+    suspend fun setSelectedChaser(chaser: ChaserType) {
+        dataStore.edit { prefs ->
+            prefs[Keys.SELECTED_CHASER] = chaser.id
+        }
+    }
+
+    suspend fun setSelectedRunMode(mode: GameRunMode) {
+        dataStore.edit { prefs ->
+            prefs[Keys.SELECTED_RUN_MODE] = mode.id
+        }
+    }
+
     suspend fun claimDailyMission(dayKey: String, missionId: String, rewardCoins: Int) {
-        context.gameDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             ensureTodayBucket(prefs, dayKey)
             val claimed = prefs[Keys.DAILY_CLAIMED_IDS] ?: emptySet()
             if (missionId !in claimed) {
@@ -226,7 +369,7 @@ class GamePreferences(private val context: Context) {
     }
 
     suspend fun claimDailyBonusChest(dayKey: String, rewardCoins: Int) {
-        context.gameDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             ensureTodayBucket(prefs, dayKey)
             val alreadyClaimed = prefs[Keys.DAILY_BONUS_CLAIMED] ?: false
             if (!alreadyClaimed) {
@@ -238,7 +381,7 @@ class GamePreferences(private val context: Context) {
     }
 
     suspend fun claimAchievement(achievementId: String, rewardCoins: Int, rewardOutfit: OutfitStyle?) {
-        context.gameDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             val claimed = prefs[Keys.CLAIMED_ACHIEVEMENTS] ?: emptySet()
             if (achievementId !in claimed) {
                 prefs[Keys.CLAIMED_ACHIEVEMENTS] = claimed + achievementId
@@ -255,7 +398,7 @@ class GamePreferences(private val context: Context) {
 
     suspend fun unlockAndEquipOutfit(character: FamilyCharacter, outfit: OutfitStyle): Boolean {
         var success = false
-        context.gameDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             val currentCoins = prefs[Keys.COINS] ?: 60
             val currentUnlocked = (prefs[Keys.UNLOCKED_ITEMS] ?: emptySet()) +
                 setOf(OutfitStyle.ORIGINAL.id, AccessoryStyle.NONE.id)
@@ -274,7 +417,7 @@ class GamePreferences(private val context: Context) {
 
     suspend fun unlockAndEquipAccessory(character: FamilyCharacter, accessory: AccessoryStyle): Boolean {
         var success = false
-        context.gameDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             val currentCoins = prefs[Keys.COINS] ?: 60
             val currentUnlocked = (prefs[Keys.UNLOCKED_ITEMS] ?: emptySet()) +
                 setOf(OutfitStyle.ORIGINAL.id, AccessoryStyle.NONE.id)
@@ -292,25 +435,66 @@ class GamePreferences(private val context: Context) {
     }
 
     suspend fun setSoundEnabled(enabled: Boolean) {
-        context.gameDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs[Keys.SOUND_ENABLED] = enabled
         }
     }
 
     suspend fun setMusicEnabled(enabled: Boolean) {
-        context.gameDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs[Keys.MUSIC_ENABLED] = enabled
         }
     }
 
     suspend fun setVoicesEnabled(enabled: Boolean) {
-        context.gameDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs[Keys.VOICES_ENABLED] = enabled
         }
     }
 
+    suspend fun upgradeVehicleStat(
+        vehicle: EscapeVehicleType,
+        stat: VehicleUpgradeStat
+    ): Boolean {
+        var success = false
+        dataStore.edit { prefs ->
+            val key = Keys.vehicleStatKey(vehicle, stat)
+            val currentLvl = (prefs[key] ?: 0).coerceIn(0, stat.maxLevel)
+            val cost = stat.costForNextLevel(currentLvl) ?: return@edit
+            val currentCoins = prefs[Keys.COINS] ?: 60
+            if (currentCoins >= cost) {
+                prefs[Keys.COINS] = currentCoins - cost
+                prefs[key] = currentLvl + 1
+                success = true
+            }
+        }
+        return success
+    }
+
+    suspend fun unlockOrEquipVehicleSkin(
+        vehicle: EscapeVehicleType,
+        skin: VehicleSkinStyle
+    ): Boolean {
+        var success = false
+        dataStore.edit { prefs ->
+            val currentCoins = prefs[Keys.COINS] ?: 60
+            val unlocked = (prefs[Keys.UNLOCKED_VEHICLE_SKINS] ?: emptySet()) +
+                setOf(VehicleSkinStyle.CLASSIC.id)
+            if (skin.id in unlocked) {
+                prefs[Keys.vehicleSkinKey(vehicle)] = skin.id
+                success = true
+            } else if (currentCoins >= skin.price) {
+                prefs[Keys.COINS] = currentCoins - skin.price
+                prefs[Keys.UNLOCKED_VEHICLE_SKINS] = unlocked + skin.id
+                prefs[Keys.vehicleSkinKey(vehicle)] = skin.id
+                success = true
+            }
+        }
+        return success
+    }
+
     suspend fun setWeatherPreference(pref: WeatherPreference) {
-        context.gameDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs[Keys.WEATHER_PREFERENCE] = pref.id
         }
     }

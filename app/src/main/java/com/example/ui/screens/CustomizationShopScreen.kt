@@ -61,11 +61,18 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.game.AccessoryStyle
+import com.example.game.ActiveVehicleRuntimeState
+import com.example.game.EscapeVehicleType
 import com.example.game.FamilyCharacter
 import com.example.game.GameUiState
 import com.example.game.OutfitStyle
+import com.example.game.VehicleRidePhase
+import com.example.game.VehicleSkinStyle
+import com.example.game.VehicleUpgradeStat
 import com.example.ui.components.AnimatedRunnerFigure
 import com.example.ui.components.CharacterAvatar
+import com.example.ui.components.VehicleRunner3DComposite
+import com.example.ui.components.VehicleShopSection
 import com.example.ui.theme.ArcadeIndigo
 import com.example.ui.theme.ArcadeIndigoDark
 import com.example.ui.theme.EnergyHigh
@@ -75,7 +82,8 @@ import kotlin.math.PI
 
 private enum class ShopCategory {
     OUTFITS,
-    ACCESSORIES
+    ACCESSORIES,
+    VEHICLES
 }
 
 @Composable
@@ -84,12 +92,17 @@ fun CustomizationShopScreen(
     onUnlockOrEquipOutfit: (FamilyCharacter, OutfitStyle) -> Unit,
     onUnlockOrEquipAccessory: (FamilyCharacter, AccessoryStyle) -> Unit,
     onBackToLobby: () -> Unit,
-    onStartGame: () -> Unit
+    onStartGame: () -> Unit,
+    onUpgradeVehicleStat: (EscapeVehicleType, VehicleUpgradeStat) -> Unit = { _, _ -> },
+    onUnlockOrEquipVehicleSkin: (EscapeVehicleType, VehicleSkinStyle) -> Unit = { _, _ -> }
 ) {
     BackHandler { onBackToLobby() }
 
     var inspectedCharacter by remember { mutableStateOf(state.selectedRunner) }
     var activeCategory by remember { mutableStateOf(ShopCategory.OUTFITS) }
+    var inspectedVehicle by remember {
+        mutableStateOf(EscapeVehicleType.forRunner(state.selectedRunner) ?: EscapeVehicleType.ELECTRIC_SCOOTER)
+    }
 
     val loadout = state.loadoutFor(inspectedCharacter)
 
@@ -185,17 +198,22 @@ fun CustomizationShopScreen(
                 }
             }
 
-            // 4 Family Character Selector Tabs (Giuly, Ludma, Nestor, Caro)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
+            // 4 Family Character Selector Tabs (Giuly, Ludma, Nestor, Caro) — hidden in Vehicles tab
+            // since VehicleShopSection provides its own dedicated 3-runner vehicle selector
+            if (activeCategory != ShopCategory.VEHICLES) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                 FamilyCharacter.entries.forEach { character ->
                     val selected = inspectedCharacter == character
                     Surface(
-                        onClick = { inspectedCharacter = character },
+                        onClick = {
+                            inspectedCharacter = character
+                            EscapeVehicleType.forRunner(character)?.let { inspectedVehicle = it }
+                        },
                         shape = RoundedCornerShape(16.dp),
                         color = if (selected) {
                             character.accentColor.copy(alpha = 0.28f)
@@ -232,15 +250,17 @@ fun CustomizationShopScreen(
                     }
                 }
             }
+            }
 
             // Live 3D Animated Preview Stage
+            val isVehiclesTab = activeCategory == ShopCategory.VEHICLES
             Card(
-                shape = RoundedCornerShape(24.dp),
+                shape = RoundedCornerShape(if (isVehiclesTab) 20.dp else 24.dp),
                 colors = CardDefaults.cardColors(containerColor = Color.White.copy(alpha = 0.07f)),
                 border = BorderStroke(1.5.dp, inspectedCharacter.accentColor.copy(alpha = 0.65f)),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                    .padding(horizontal = 14.dp, vertical = if (isVehiclesTab) 4.dp else 8.dp)
             ) {
                 Row(
                     modifier = Modifier
@@ -254,75 +274,143 @@ fun CustomizationShopScreen(
                                 )
                             )
                         )
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                        .padding(
+                            horizontal = if (isVehiclesTab) 12.dp else 16.dp,
+                            vertical = if (isVehiclesTab) 8.dp else 12.dp
+                        ),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                    horizontalArrangement = Arrangement.spacedBy(if (isVehiclesTab) 12.dp else 16.dp)
                 ) {
+                    val previewBoxHeight = if (isVehiclesTab) 84.dp else 146.dp
+                    val previewFigureHeight = if (isVehiclesTab) 80.dp else 140.dp
                     Box(
-                        modifier = Modifier.size(width = 120.dp, height = 146.dp),
+                        modifier = Modifier.size(width = if (isVehiclesTab) 104.dp else 128.dp, height = previewBoxHeight),
                         contentAlignment = Alignment.Center
                     ) {
-                        AnimatedRunnerFigure(
-                            character = inspectedCharacter,
-                            runPhase = previewPhase,
-                            height = 140.dp,
-                            holdingPhone = inspectedCharacter != FamilyCharacter.CARO,
-                            outfitStyle = loadout.outfit,
-                            accessoryStyle = loadout.accessory,
-                            showDust = true
-                        )
+                        if (activeCategory == ShopCategory.VEHICLES) {
+                            val vehOwner = inspectedVehicle.owner
+                            val vehUpgrades = state.vehicleUpgradeFor(inspectedVehicle)
+                            val vehOwnerLoadout = state.loadoutFor(vehOwner)
+                            VehicleRunner3DComposite(
+                                character = vehOwner,
+                                runPhase = previewPhase,
+                                height = previewFigureHeight,
+                                vehicleState = ActiveVehicleRuntimeState(
+                                    vehicle = inspectedVehicle,
+                                    phase = VehicleRidePhase.RIDING,
+                                    transitionProgress = 1f,
+                                    energyPercent = 100f,
+                                    remainingSec = vehUpgrades.effectiveDurationSec,
+                                    maxDurationSec = vehUpgrades.effectiveDurationSec,
+                                    armorHitsRemaining = vehUpgrades.effectiveArmorHits,
+                                    armorHitsMax = vehUpgrades.effectiveArmorHits
+                                ),
+                                vehicleUpgrades = vehUpgrades,
+                                holdingPhone = inspectedVehicle != EscapeVehicleType.COMPACT_CAR,
+                                outfitStyle = vehOwnerLoadout.outfit,
+                                accessoryStyle = vehOwnerLoadout.accessory,
+                                showDust = true,
+                                chasePerspective = false
+                            )
+                        } else {
+                            AnimatedRunnerFigure(
+                                character = inspectedCharacter,
+                                runPhase = previewPhase,
+                                height = previewFigureHeight,
+                                holdingPhone = inspectedCharacter != FamilyCharacter.CARO,
+                                outfitStyle = loadout.outfit,
+                                accessoryStyle = loadout.accessory,
+                                showDust = true
+                            )
+                        }
                     }
 
                     Column(
                         modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        verticalArrangement = Arrangement.spacedBy(if (isVehiclesTab) 3.dp else 6.dp)
                     ) {
+                        val previewChar = if (isVehiclesTab) inspectedVehicle.owner else inspectedCharacter
+                        val previewVehicle = EscapeVehicleType.forRunner(previewChar)
                         Surface(
                             shape = RoundedCornerShape(8.dp),
-                            color = inspectedCharacter.accentColor
+                            color = previewChar.accentColor
                         ) {
                             Text(
-                                text = inspectedCharacter.roleLabel.uppercase(),
+                                text = if (isVehiclesTab) {
+                                    "VEHÍCULO EXCLUSIVO"
+                                } else {
+                                    previewChar.roleLabel.uppercase()
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color.White,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                             )
                         }
                         Text(
-                            text = inspectedCharacter.displayName,
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = Color.White
+                            text = if (isVehiclesTab) {
+                                "${inspectedVehicle.emoji} ${inspectedVehicle.displayName}"
+                            } else {
+                                previewChar.displayName
+                            },
+                            style = if (isVehiclesTab) MaterialTheme.typography.titleMedium else MaterialTheme.typography.headlineSmall,
+                            color = Color.White,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
-                        Text(
-                            text = "👕 Ropa: ${loadout.outfit.displayName}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MangoGold,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "✨ Accesorio: ${loadout.accessory.displayName}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = WifiCyan,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "Los objetos desbloqueados sirven para los 4 personajes.",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White.copy(alpha = 0.72f)
-                        )
+                        if (isVehiclesTab) {
+                            val vehUpg = state.vehicleUpgradeFor(inspectedVehicle)
+                            Text(
+                                text = "👤 ${inspectedVehicle.owner.displayName} · 🎨 ${vehUpg.equippedSkin.displayName}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MangoGold,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = inspectedVehicle.tagline,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.78f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        } else {
+                            Text(
+                                text = "👕 Ropa: ${loadout.outfit.displayName}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MangoGold,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "✨ Accesorio: ${loadout.accessory.displayName}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = WifiCyan,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = if (previewVehicle != null) {
+                                    "${previewVehicle.emoji} Vehículo: ${previewVehicle.displayName}"
+                                } else {
+                                    "Los objetos desbloqueados sirven para los 4 personajes."
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.76f)
+                            )
+                        }
                     }
                 }
             }
 
-            // Category Switcher (Outfits vs Accessories)
+            // Category Switcher (Outfits vs Accessories vs Vehicles)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 14.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 ShopCategoryChip(
-                    label = "👕 Ropa y Capas",
+                    label = "👕 Ropa",
                     selected = activeCategory == ShopCategory.OUTFITS,
                     onClick = { activeCategory = ShopCategory.OUTFITS },
                     testTag = "shop_tab_outfits",
@@ -335,56 +423,77 @@ fun CustomizationShopScreen(
                     testTag = "shop_tab_accessories",
                     modifier = Modifier.weight(1f)
                 )
+                ShopCategoryChip(
+                    label = "🚗 Vehículos",
+                    selected = activeCategory == ShopCategory.VEHICLES,
+                    onClick = { activeCategory = ShopCategory.VEHICLES },
+                    testTag = "shop_tab_vehicles",
+                    modifier = Modifier.weight(1f)
+                )
             }
 
-            // Cosmetic Items 2-Column Grid
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(2),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.weight(1f)
-            ) {
-                if (activeCategory == ShopCategory.OUTFITS) {
-                    items(OutfitStyle.entries, key = { it.id }) { outfit ->
-                        val unlocked = outfit.id in state.unlockedItemIds
-                        val equipped = loadout.outfit == outfit
-                        val canAfford = !outfit.isAchievementExclusive && state.coins >= outfit.price
-                        CosmeticItemCard(
-                            title = outfit.displayName,
-                            subtitle = if (!unlocked && outfit.exclusiveAchievementHint != null) {
-                                outfit.exclusiveAchievementHint
-                            } else {
-                                outfit.subtitle
-                            },
-                            price = outfit.price,
-                            accent = outfit.previewColor,
-                            isOutfit = true,
-                            unlocked = unlocked,
-                            equipped = equipped,
-                            canAfford = canAfford,
-                            isAchievementExclusive = outfit.isAchievementExclusive,
-                            onClick = { onUnlockOrEquipOutfit(inspectedCharacter, outfit) },
-                            testTag = "shop_item_${outfit.id}"
-                        )
-                    }
-                } else {
-                    items(AccessoryStyle.entries, key = { it.id }) { accessory ->
-                        val unlocked = accessory.id in state.unlockedItemIds
-                        val equipped = loadout.accessory == accessory
-                        val canAfford = state.coins >= accessory.price
-                        CosmeticItemCard(
-                            title = accessory.displayName,
-                            subtitle = accessory.subtitle,
-                            price = accessory.price,
-                            accent = accessory.previewColor,
-                            isOutfit = false,
-                            unlocked = unlocked,
-                            equipped = equipped,
-                            canAfford = canAfford,
-                            onClick = { onUnlockOrEquipAccessory(inspectedCharacter, accessory) },
-                            testTag = "shop_item_${accessory.id}"
-                        )
+            if (activeCategory == ShopCategory.VEHICLES) {
+                VehicleShopSection(
+                    state = state,
+                    selectedVehicle = inspectedVehicle,
+                    onSelectVehicle = { vehicle ->
+                        inspectedVehicle = vehicle
+                        inspectedCharacter = vehicle.owner
+                    },
+                    onUpgradeStat = onUpgradeVehicleStat,
+                    onUnlockOrEquipSkin = onUnlockOrEquipVehicleSkin,
+                    modifier = Modifier.weight(1f)
+                )
+            } else {
+                // Cosmetic Items 2-Column Grid
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(2),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    if (activeCategory == ShopCategory.OUTFITS) {
+                        items(OutfitStyle.entries, key = { it.id }) { outfit ->
+                            val unlocked = outfit.id in state.unlockedItemIds
+                            val equipped = loadout.outfit == outfit
+                            val canAfford = !outfit.isAchievementExclusive && state.coins >= outfit.price
+                            CosmeticItemCard(
+                                title = outfit.displayName,
+                                subtitle = if (!unlocked && outfit.exclusiveAchievementHint != null) {
+                                    outfit.exclusiveAchievementHint
+                                } else {
+                                    outfit.subtitle
+                                },
+                                price = outfit.price,
+                                accent = outfit.previewColor,
+                                isOutfit = true,
+                                unlocked = unlocked,
+                                equipped = equipped,
+                                canAfford = canAfford,
+                                isAchievementExclusive = outfit.isAchievementExclusive,
+                                onClick = { onUnlockOrEquipOutfit(inspectedCharacter, outfit) },
+                                testTag = "shop_item_${outfit.id}"
+                            )
+                        }
+                    } else {
+                        items(AccessoryStyle.entries, key = { it.id }) { accessory ->
+                            val unlocked = accessory.id in state.unlockedItemIds
+                            val equipped = loadout.accessory == accessory
+                            val canAfford = state.coins >= accessory.price
+                            CosmeticItemCard(
+                                title = accessory.displayName,
+                                subtitle = accessory.subtitle,
+                                price = accessory.price,
+                                accent = accessory.previewColor,
+                                isOutfit = false,
+                                unlocked = unlocked,
+                                equipped = equipped,
+                                canAfford = canAfford,
+                                onClick = { onUnlockOrEquipAccessory(inspectedCharacter, accessory) },
+                                testTag = "shop_item_${accessory.id}"
+                            )
+                        }
                     }
                 }
             }

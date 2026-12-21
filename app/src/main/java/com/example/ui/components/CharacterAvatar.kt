@@ -42,6 +42,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.example.game.ChaserType
 import com.example.game.FamilyCharacter
 import com.example.ui.theme.BerryMom
 import com.example.ui.theme.EnergyHigh
@@ -105,11 +106,66 @@ fun CharacterAvatar(
 }
 
 @Composable
+fun ChaserAvatar(
+    chaser: ChaserType,
+    size: Dp,
+    modifier: Modifier = Modifier,
+    borderWidth: Dp = 3.dp,
+    borderColor: Color = chaser.accentColor,
+    warningGlow: Boolean = false
+) {
+    val infiniteTransition = rememberInfiniteTransition(label = "chaser_avatar_glow")
+    val pulse by infiniteTransition.animateFloat(
+        initialValue = 1f,
+        targetValue = if (warningGlow) 1.12f else 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(550, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "chaser_avatar_pulse"
+    )
+
+    Box(
+        modifier = modifier.size(size),
+        contentAlignment = Alignment.Center
+    ) {
+        if (warningGlow) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .scale(pulse)
+                    .clip(CircleShape)
+                    .background(
+                        Brush.radialGradient(
+                            colors = listOf(
+                                chaser.accentColor.copy(alpha = 0.68f),
+                                Color.Transparent
+                            )
+                        )
+                    )
+            )
+        }
+        Image(
+            painter = painterResource(id = chaser.portraitRes),
+            contentDescription = "${chaser.displayName} - ${chaser.roleLabel}",
+            contentScale = ContentScale.Crop,
+            alignment = Alignment.TopCenter,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(if (warningGlow) 3.dp else 0.dp)
+                .clip(CircleShape)
+                .border(borderWidth, borderColor, CircleShape)
+        )
+    }
+}
+
+@Composable
 fun EnergyMeterBar(
     energy: Float,
     inWifiZone: Boolean,
     caroDraining: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    chaserName: String = "Caro"
 ) {
     val fraction = (energy / 100f).coerceIn(0f, 1f)
     val barColor by animateColorAsState(
@@ -141,7 +197,7 @@ fun EnergyMeterBar(
                 Text(
                     text = when {
                         inWifiZone -> "¡Recargando WiFi!"
-                        caroDraining -> "¡Caro baja energía!"
+                        caroDraining -> "¡$chaserName baja energía!"
                         else -> "Energía"
                     },
                     style = MaterialTheme.typography.labelSmall,
@@ -182,15 +238,16 @@ fun EnergyMeterBar(
 @Composable
 fun CaroProximityBar(
     caroDistance: Float,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    chaser: ChaserType = ChaserType.CARO
 ) {
-    // 0m = Caro caught you (bar full danger), 100m = safe
+    // 0m = chaser caught you (bar full danger), 100m = safe
     val dangerFraction = (1f - (caroDistance / 100f)).coerceIn(0f, 1f)
     val dangerColor by animateColorAsState(
         targetValue = when {
             caroDistance < 30f -> EnergyLow
             caroDistance < 55f -> EnergyMid
-            else -> BerryMom.copy(alpha = 0.8f)
+            else -> chaser.accentColor.copy(alpha = 0.88f)
         },
         label = "caro_bar_color"
     )
@@ -212,7 +269,7 @@ fun CaroProximityBar(
                     modifier = Modifier.size(16.dp)
                 )
                 Text(
-                    text = if (caroDistance < 32f) "¡Caro muy cerca!" else "Caro atrás",
+                    text = if (caroDistance < 32f) "¡${chaser.shortName} muy cerca!" else "${chaser.shortName} atrás",
                     style = MaterialTheme.typography.labelSmall,
                     color = if (caroDistance < 32f) EnergyLow else Color.White,
                     fontWeight = FontWeight.Bold
@@ -240,7 +297,7 @@ fun CaroProximityBar(
                     .clip(RoundedCornerShape(8.dp))
                     .background(
                         Brush.horizontalGradient(
-                            colors = listOf(BerryMom, dangerColor)
+                            colors = listOf(chaser.accentColor, dangerColor)
                         )
                     )
             )

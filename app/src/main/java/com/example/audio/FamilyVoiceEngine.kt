@@ -4,6 +4,9 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
+import androidx.annotation.DrawableRes
+import androidx.compose.ui.graphics.Color
+import com.example.game.ChaserType
 import com.example.game.FamilyCharacter
 import java.util.Locale
 import java.util.concurrent.Executors
@@ -19,11 +22,19 @@ enum class VoiceReactionEvent(val priority: Int, val defaultEmotion: SynthVoiceC
     POWERUP_SHIELD(priority = 2, defaultEmotion = SynthVoiceContour.TRIUMPHANT),
     OBSTACLE_HIT(priority = 2, defaultEmotion = SynthVoiceContour.PANIC),
     CARO_CLOSE_TAUNT(priority = 2, defaultEmotion = SynthVoiceContour.SCOLDING),
+    CHASER_APPEAR(priority = 4, defaultEmotion = SynthVoiceContour.EXCITED),
+    CHASER_ESCAPE(priority = 2, defaultEmotion = SynthVoiceContour.SCOLDING),
+    HYDRATION_BONUS(priority = 2, defaultEmotion = SynthVoiceContour.TRIUMPHANT),
+    SNACK_TEMPTATION(priority = 3, defaultEmotion = SynthVoiceContour.SCOLDING),
     CAUGHT_BY_CARO(priority = 5, defaultEmotion = SynthVoiceContour.SCOLDING),
     CHORE_COMPLETED(priority = 3, defaultEmotion = SynthVoiceContour.TRIUMPHANT),
     HOME_RECHARGE_ENTER(priority = 3, defaultEmotion = SynthVoiceContour.COZY),
     HOME_BUSTED_BY_CARO(priority = 5, defaultEmotion = SynthVoiceContour.SCOLDING),
     LEVEL_UP(priority = 4, defaultEmotion = SynthVoiceContour.TRIUMPHANT),
+    CHASER_ABILITY(priority = 4, defaultEmotion = SynthVoiceContour.SCOLDING),
+    BOSS_INTRO(priority = 5, defaultEmotion = SynthVoiceContour.SCOLDING),
+    BOSS_VICTORY(priority = 5, defaultEmotion = SynthVoiceContour.TRIUMPHANT),
+    CHALLENGE_SUCCESS(priority = 3, defaultEmotion = SynthVoiceContour.TRIUMPHANT),
     GAME_OVER(priority = 5, defaultEmotion = SynthVoiceContour.SCOLDING)
 }
 
@@ -32,8 +43,19 @@ data class VoiceBubbleState(
     val speaker: FamilyCharacter,
     val text: String,
     val emotion: SynthVoiceContour,
-    val durationSec: Float = 2.6f
-)
+    val durationSec: Float = 2.6f,
+    val chaserSpeaker: ChaserType? = null
+) {
+    val speakerName: String
+        get() = chaserSpeaker?.displayName ?: speaker.displayName
+
+    val speakerAccentColor: Color
+        get() = chaserSpeaker?.accentColor ?: speaker.accentColor
+
+    @get:DrawableRes
+    val speakerPortraitRes: Int
+        get() = chaserSpeaker?.portraitRes ?: speaker.imageRes
+}
 
 private data class CharacterVoiceProfile(
     val ttsPitch: Float,
@@ -80,6 +102,12 @@ class FamilyVoiceEngine(
         FamilyCharacter.CARO to CharacterVoiceProfile(ttsPitch = 1.08f, ttsRate = 1.15f, synthBaseHz = 216.0),
         FamilyCharacter.GIULY to CharacterVoiceProfile(ttsPitch = 1.26f, ttsRate = 1.17f, synthBaseHz = 266.0),
         FamilyCharacter.LUDMA to CharacterVoiceProfile(ttsPitch = 1.48f, ttsRate = 1.22f, synthBaseHz = 322.0)
+    )
+
+    private val chaserProfiles = mapOf(
+        ChaserType.CARO to CharacterVoiceProfile(ttsPitch = 1.08f, ttsRate = 1.15f, synthBaseHz = 216.0),
+        ChaserType.LA_NUTRIOLOGA to CharacterVoiceProfile(ttsPitch = 1.17f, ttsRate = 1.14f, synthBaseHz = 248.0),
+        ChaserType.LA_CANIVARE to CharacterVoiceProfile(ttsPitch = 0.96f, ttsRate = 1.18f, synthBaseHz = 188.0)
     )
 
     init {
@@ -217,12 +245,71 @@ class FamilyVoiceEngine(
         )
     }
 
+    /**
+     * Triggers a humorous spoken catchphrase for any active chaser (Caro, La Nutrióloga, or La Canívare).
+     * Always returns a [VoiceBubbleState] when not throttled (even if audio voices are muted) so
+     * visual comedy bubbles remain responsive and non-blocking.
+     */
+    fun triggerChaserReaction(
+        chaser: ChaserType,
+        event: VoiceReactionEvent,
+        customLine: String? = null,
+        forceImmediate: Boolean = false
+    ): VoiceBubbleState? {
+        val now = System.currentTimeMillis()
+        val elapsed = now - lastSpokenTimeMs
+        val minGapMs = when {
+            forceImmediate -> 220L
+            event.priority >= 4 -> 850L
+            event.priority == 3 -> 1500L
+            event.priority == 2 -> 2200L
+            else -> 3400L
+        }
+        if (!forceImmediate && elapsed < minGapMs && event.priority <= lastSpokenPriority) {
+            return null
+        }
+
+        val phrase = customLine ?: pickChaserCatchphrase(chaser, event)
+        val emotion = when (event) {
+            VoiceReactionEvent.HYDRATION_BONUS -> SynthVoiceContour.TRIUMPHANT
+            VoiceReactionEvent.CHASER_APPEAR -> SynthVoiceContour.EXCITED
+            else -> event.defaultEmotion
+        }
+
+        lastSpokenTimeMs = now
+        lastSpokenPriority = event.priority
+
+        if (voicesEnabled && appInForeground) {
+            val profile = chaserProfiles[chaser] ?: CharacterVoiceProfile(1.08f, 1.15f, 216.0)
+            speakAudioWithProfile(profile, phrase, emotion)
+        }
+
+        val id = utteranceCounter.incrementAndGet()
+        val displaySec = (2.0f + (phrase.length * 0.032f)).coerceIn(2.2f, 3.5f)
+        return VoiceBubbleState(
+            id = id,
+            speaker = chaser.linkedFamilyCharacter ?: FamilyCharacter.CARO,
+            text = phrase,
+            emotion = emotion,
+            durationSec = displaySec,
+            chaserSpeaker = chaser
+        )
+    }
+
     private fun speakAudio(
         speaker: FamilyCharacter,
         phrase: String,
         emotion: SynthVoiceContour
     ) {
         val profile = profiles[speaker] ?: CharacterVoiceProfile(1.0f, 1.1f, 220.0)
+        speakAudioWithProfile(profile, phrase, emotion)
+    }
+
+    private fun speakAudioWithProfile(
+        profile: CharacterVoiceProfile,
+        phrase: String,
+        emotion: SynthVoiceContour
+    ) {
         val pitchMod = when (emotion) {
             SynthVoiceContour.EXCITED -> 1.06f
             SynthVoiceContour.SCOLDING -> 1.03f
@@ -294,6 +381,145 @@ class FamilyVoiceEngine(
         val chosen = (if (filtered.isNotEmpty()) filtered else options).random()
         lastLineByKey[key] = chosen
         return chosen
+    }
+
+    private fun pickChaserCatchphrase(chaser: ChaserType, event: VoiceReactionEvent): String {
+        val options = chaserCatchphrasesFor(chaser, event)
+        if (options.size <= 1) return options.firstOrNull() ?: chaser.signatureIntroQuote
+        val key = "CHASER_${chaser.name}_${event.name}"
+        val last = lastLineByKey[key]
+        val filtered = options.filter { it != last }
+        val chosen = (if (filtered.isNotEmpty()) filtered else options).random()
+        lastLineByKey[key] = chosen
+        return chosen
+    }
+
+    private fun chaserCatchphrasesFor(chaser: ChaserType, event: VoiceReactionEvent): List<String> {
+        return when (chaser) {
+            ChaserType.CARO -> when (event) {
+                VoiceReactionEvent.CHASER_APPEAR -> listOf(
+                    "¡Basta de pantallas! ¡El Control Parental está en marcha!",
+                    "¡Acá llegó Caro, se terminó el recreo del WiFi!"
+                )
+                VoiceReactionEvent.CHASER_ABILITY -> listOf(
+                    "¡Control Parental activado en el juego! ¡A concentrarse!",
+                    "¡Alerta de tiempo de pantalla! ¡Sin distracciones!"
+                )
+                VoiceReactionEvent.BOSS_INTRO -> listOf(
+                    "¡Prepárate para El Control Total! ¡A demostrar concentración!",
+                    "¡Modo Control Total activado! ¡No te distraigas!"
+                )
+                VoiceReactionEvent.BOSS_VICTORY -> listOf(
+                    "¡Qué concentración increíble! ¡Te ganaste el pase WiFi!",
+                    "¡Superaste El Control Total! ¡Muy bien hecho!"
+                )
+                VoiceReactionEvent.CHASER_ESCAPE -> listOf(
+                    "¡Eh! ¡Qué reflejos, no te me escapes!",
+                    "¡Muy rápido hoy, pero sigo vigilando!"
+                )
+                else -> catchphrasesFor(FamilyCharacter.CARO, event)
+            }
+
+            ChaserType.LA_NUTRIOLOGA -> when (event) {
+                VoiceReactionEvent.CHASER_APPEAR -> listOf(
+                    "¡Esa merienda necesita una revisión saludable!",
+                    "¡Vamos! ¡Un poquito de actividad y movimiento!",
+                    "¡Llegó La Nutrióloga con el portapapeles listo!"
+                )
+                VoiceReactionEvent.CHASER_ABILITY -> listOf(
+                    "¡Régimen Estricto activado! ¡Precisión y energía saludable!",
+                    "¡Hora del circuito activo! ¡Agua, fruta y reflejos!"
+                )
+                VoiceReactionEvent.BOSS_INTRO -> listOf(
+                    "¡Llegó El Desafío Saludable! ¡Demuestra tu resistencia!",
+                    "¡A todo cardio! ¡El Desafío Saludable comienza ya!"
+                )
+                VoiceReactionEvent.BOSS_VICTORY -> listOf(
+                    "¡Diez en hábitos saludables! ¡Superaste el desafío!",
+                    "¡Excelente energía! ¡Sos campeón de la vida activa!"
+                )
+                VoiceReactionEvent.CARO_CLOSE_TAUNT -> listOf(
+                    "¡Cinco minutos de movimiento y después hablamos!",
+                    "¡No todo se soluciona con una galletita!",
+                    "¡La hidratación también cuenta!",
+                    "¡Un poquito más de actividad física!"
+                )
+                VoiceReactionEvent.SNACK_TEMPTATION -> listOf(
+                    "¡No todo se soluciona con una galletita!",
+                    "¡Ajá! ¡Te vi con ese snack ultra-dulce!",
+                    "¡Esa merienda necesita una fruta fresca!"
+                )
+                VoiceReactionEvent.HYDRATION_BONUS -> listOf(
+                    "¡Eso sí! ¡La hidratación también cuenta!",
+                    "¡Excelente elección saludable, seguí así!",
+                    "¡Agua fresca y energía positiva, diez puntos!"
+                )
+                VoiceReactionEvent.CHASER_ESCAPE -> listOf(
+                    "¡Uff, qué buen ritmo cardio llevás!",
+                    "¡Al menos estás haciendo ejercicio corriendo así!",
+                    "¡Ey, esperame que todavía falta revisar el vaso de agua!"
+                )
+                VoiceReactionEvent.CAUGHT_BY_CARO -> listOf(
+                    "¡Te alcancé! ¡Pausa saludable y después seguís!",
+                    "¡Cinco minutos de movimiento y después hablamos!",
+                    "¡A hidratarse y armar una merienda rica con fruta!"
+                )
+                VoiceReactionEvent.HOME_BUSTED_BY_CARO -> listOf(
+                    "¡Ajá! ¡Menos cama con galletitas y más movimiento!",
+                    "¡Te encontré! ¡A tomar agua y estirar las piernas!"
+                )
+                VoiceReactionEvent.GAME_OVER -> listOf(
+                    "¡Merienda revisada! ¡Mañana sumamos fruta y agua!",
+                    "¡Buena carrera! ¡Ahora hidratación y descanso!"
+                )
+                else -> listOf("¡Vamos! ¡Un poquito de actividad saludable!")
+            }
+
+            ChaserType.LA_CANIVARE -> when (event) {
+                VoiceReactionEvent.CHASER_APPEAR -> listOf(
+                    "¡Esa tarea todavía está sin terminar!",
+                    "¡Volvé, que tenemos una actividad pendiente!",
+                    "¡Acá llegó La Canívare con la carpeta lista!"
+                )
+                VoiceReactionEvent.CHASER_ABILITY -> listOf(
+                    "¡Tarea Urgente! ¡A resolver rápido sin tropezar!",
+                    "¡Saquen los lápices! ¡Ejercicios mentales en marcha!"
+                )
+                VoiceReactionEvent.BOSS_INTRO -> listOf(
+                    "¡Saquen una hoja! ¡Comienza El Examen Definitivo!",
+                    "¡Atención! ¡El Examen Definitivo no perdona errores!"
+                )
+                VoiceReactionEvent.BOSS_VICTORY -> listOf(
+                    "¡Un diez sobresaliente! ¡Aprobaste El Examen Definitivo!",
+                    "¡Directo al cuadro de honor! ¡Excelente rapidez mental!"
+                )
+                VoiceReactionEvent.CARO_CLOSE_TAUNT -> listOf(
+                    "¡No te escapes! ¡Falta completar el cuaderno!",
+                    "¡Mañana quiero todo en el escritorio!",
+                    "¡Esa carrera no te salva de la tarea!",
+                    "¡Volvé, que tenemos una actividad pendiente!"
+                )
+                VoiceReactionEvent.CHASER_ESCAPE -> listOf(
+                    "¡Esa carrera no te salva de la tarea!",
+                    "¡Ey! ¡No corras que te dejaste la carpeta abierta!",
+                    "¡Uff, qué velocidad! ¡Pero mañana reviso el cuaderno!"
+                )
+                VoiceReactionEvent.CAUGHT_BY_CARO -> listOf(
+                    "¡Te alcancé! ¡A completar el cuaderno ahora mismo!",
+                    "¡No te escapes! ¡Falta completar el cuaderno!",
+                    "¡Mañana quiero todo prolijo en el escritorio!"
+                )
+                VoiceReactionEvent.HOME_BUSTED_BY_CARO -> listOf(
+                    "¡Ajá! ¡Escondido sin terminar la tarea!",
+                    "¡Volvé, que tenemos una actividad pendiente!"
+                )
+                VoiceReactionEvent.GAME_OVER -> listOf(
+                    "¡Cuaderno al día! ¡Te pusiste al día con la tarea!",
+                    "¡Mañana quiero todo en el escritorio! ¡Buen intento!"
+                )
+                else -> listOf("¡Esa tarea todavía está sin terminar!")
+            }
+        }
     }
 
     private fun catchphrasesFor(speaker: FamilyCharacter, event: VoiceReactionEvent): List<String> {

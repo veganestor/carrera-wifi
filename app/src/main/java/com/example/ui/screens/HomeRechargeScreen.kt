@@ -57,6 +57,7 @@ import com.example.game.FamilyCharacter
 import com.example.game.GameUiState
 import com.example.game.HomeRechargeMode
 import com.example.ui.components.CharacterAvatar
+import com.example.ui.components.ChaserAvatar
 import com.example.ui.components.EnergyMeterBar
 import com.example.ui.theme.ArcadeIndigoDark
 import com.example.ui.theme.BerryMom
@@ -73,6 +74,7 @@ fun HomeRechargeScreen(
     onLeaveHome: () -> Unit
 ) {
     BackHandler { onLeaveHome() }
+    val chaser = state.activeChaser
 
     Box(
         modifier = Modifier
@@ -163,18 +165,19 @@ fun HomeRechargeScreen(
                         EnergyMeterBar(
                             energy = state.energy,
                             inWifiZone = state.homeRechargeMode != HomeRechargeMode.NONE && !state.homeBustedByCaro,
-                            caroDraining = state.homeBustedByCaro
+                            caroDraining = state.homeBustedByCaro,
+                            chaserName = chaser.shortName
                         )
 
-                        // Caro peeking / footsteps suspicion gauge
+                        // Chaser peeking / footsteps suspicion gauge
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            CharacterAvatar(
-                                character = FamilyCharacter.CARO,
+                            ChaserAvatar(
+                                chaser = chaser,
                                 size = 44.dp,
-                                borderColor = BerryMom,
+                                borderColor = chaser.accentColor,
                                 warningGlow = state.homeCaroSuspicion > 65f
                             )
                             Column(
@@ -187,9 +190,9 @@ fun HomeRechargeScreen(
                                 ) {
                                     Text(
                                         text = if (state.homeBustedByCaro) {
-                                            "¡Caro abrió la puerta!"
+                                            "¡${chaser.displayName} abrió la puerta!"
                                         } else {
-                                            "Pasos de Caro en el pasillo"
+                                            "Pasos de ${chaser.shortName} en el pasillo"
                                         },
                                         style = MaterialTheme.typography.labelSmall,
                                         color = if (state.homeCaroSuspicion > 70f) EnergyLow else Color.White
@@ -197,7 +200,7 @@ fun HomeRechargeScreen(
                                     Text(
                                         text = "${state.homeCaroSuspicion.toInt()}%",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = BerryMom,
+                                        color = chaser.accentColor,
                                         fontWeight = FontWeight.ExtraBold
                                     )
                                 }
@@ -214,7 +217,7 @@ fun HomeRechargeScreen(
                                             .fillMaxWidth((state.homeCaroSuspicion / 100f).coerceIn(0f, 1f))
                                             .clip(RoundedCornerShape(8.dp))
                                             .background(
-                                                Brush.horizontalGradient(listOf(MangoGold, BerryMom, EnergyLow))
+                                                Brush.horizontalGradient(listOf(MangoGold, chaser.accentColor, EnergyLow))
                                             )
                                     )
                                 }
@@ -227,7 +230,7 @@ fun HomeRechargeScreen(
                 if (state.homeBustedByCaro) {
                     Card(
                         shape = RoundedCornerShape(22.dp),
-                        colors = CardDefaults.cardColors(containerColor = BerryMom.copy(alpha = 0.92f)),
+                        colors = CardDefaults.cardColors(containerColor = chaser.accentColor.copy(alpha = 0.92f)),
                         border = BorderStroke(2.dp, MangoGold)
                     ) {
                         Column(
@@ -244,12 +247,13 @@ fun HomeRechargeScreen(
                                 modifier = Modifier.size(36.dp)
                             )
                             Text(
-                                text = "¡CARO LOS ESCUCHÓ!",
+                                text = "¡${chaser.displayName.uppercase()} TE DESCUBRIÓ!",
                                 style = MaterialTheme.typography.headlineSmall,
-                                color = Color.White
+                                color = Color.White,
+                                textAlign = TextAlign.Center
                             )
                             Text(
-                                text = "\"¡Otra vez escondidos con pantallas! ¡Salgan ya!\"",
+                                text = "\"${chaser.signatureIntroQuote}\"",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = Color.White.copy(alpha = 0.95f),
                                 textAlign = TextAlign.Center
@@ -278,7 +282,7 @@ fun HomeRechargeScreen(
                     RechargeOptionCard(
                         title = stringResource(id = R.string.tv_option_title),
                         description = stringResource(id = R.string.tv_option_desc),
-                        badge = "🛡️ Calma y aleja a Caro",
+                        badge = "🛡️ Calma y aleja a ${chaser.shortName}",
                         selected = state.homeRechargeMode == HomeRechargeMode.WATCHING_TV,
                         accent = MangoGold,
                         icon = {

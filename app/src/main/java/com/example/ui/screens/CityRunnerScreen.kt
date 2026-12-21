@@ -80,6 +80,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -99,19 +100,30 @@ import com.example.game.EntityType
 import com.example.game.FamilyCharacter
 import com.example.game.GameUiState
 import com.example.game.LevelCatalog
+import com.example.game.ObstacleTheme
 import com.example.game.RoadEntity
 import com.example.game.WeatherCondition
 import com.example.game.WeatherPreference
+import com.example.ui.components.ActiveVehicleHudBar
+import com.example.ui.components.AnimatedChaserFigure
 import com.example.ui.components.AnimatedRunnerFigure
+import com.example.ui.components.BossIntroCinematicOverlay
+import com.example.ui.components.CampaignOrBossHudStrip
+import com.example.ui.components.CaroInGameNotificationsStack
 import com.example.ui.components.CaroProximityBar
 import com.example.ui.components.CharacterAvatar
+import com.example.ui.components.ChaserAbilityActiveBanner
 import com.example.ui.components.EnergyMeterBar
 import com.example.ui.components.Perspective3D
 import com.example.ui.components.PerspectivePoint
+import com.example.ui.components.QuickChallengeOverlayCard
+import com.example.ui.components.VehicleControlButton
+import com.example.ui.components.VehicleRunner3DComposite
 import com.example.ui.components.VoiceReactionBubble
 import com.example.ui.components.drawNightStars
 import com.example.ui.components.drawParticles3D
 import com.example.ui.components.drawRealisticSuburbanLot3D
+import com.example.ui.components.drawSpeedLinesAndAmbientMotes
 import com.example.ui.components.drawSunsetLightRays
 import com.example.ui.components.drawWeatherAtmosphereOverlay
 import com.example.ui.components.drawWetRoadReflections
@@ -145,7 +157,9 @@ fun CityRunnerScreen(
     onCycleWeather: () -> Unit,
     onPause: () -> Unit,
     onToggleSound: () -> Unit,
-    onToggleMusic: () -> Unit
+    onToggleMusic: () -> Unit,
+    onAnswerQuickChallenge: (Int) -> Unit = {},
+    onActivateOrDismountVehicle: () -> Unit = {}
 ) {
     BackHandler { onPause() }
 
@@ -356,11 +370,24 @@ fun CityRunnerScreen(
                         energy = state.energy,
                         inWifiZone = state.inWifiZone,
                         caroDraining = state.caroDrainingEnergy,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f),
+                        chaserName = state.activeChaser.shortName
                     )
                     CaroProximityBar(
                         caroDistance = state.caroDistance,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f),
+                        chaser = state.activeChaser
+                    )
+                }
+
+                // Campaign Stage Objectives or Final Boss Resistance Bar
+                CampaignOrBossHudStrip(state = state)
+
+                // Active Escape Vehicle Battery & Armor Bar
+                if (state.isVehicleRidingOrTransitioning) {
+                    ActiveVehicleHudBar(
+                        vehicleState = state.activeVehicleState,
+                        upgrades = state.activeVehicleState.vehicle?.let { state.vehicleUpgradeFor(it) }
                     )
                 }
 
@@ -601,7 +628,7 @@ fun CityRunnerScreen(
                     )
 
                     // Extra animated storm clouds when raining/stormy
-                    val cloudShift = (state.scrollOffset * w * 0.12f) + state.weatherTimeSec * w * 0.015f
+                    val cloudShift = (state.scrollOffset * w * 0.04f) + state.weatherTimeSec * w * 0.015f
                     if (rainIntensity > 0.25f) {
                         drawSoftCloud(
                             center = Offset((w * 0.22f + cloudShift) % (w * 1.15f), horizonY * 0.26f),
@@ -713,11 +740,12 @@ fun CityRunnerScreen(
                         strokeWidth = 2.dp.toPx()
                     )
 
-                    // Perspective Scrolling Lane Dashes + Concrete Sidewalk Slab Joints
+                    // Perspective Scrolling Lane Dashes, Asphalt Expansion Seams & Sidewalk Slab Joints
+                    // Strictly synced 1:1 to scrollOffset (exact same Z speed as approaching obstacles!)
                     val numSegments = 10
                     for (seg in 0 until numSegments) {
-                        val z0 = ((seg + state.scrollOffset) / numSegments.toFloat()).coerceIn(0.02f, 1.05f)
-                        val z1 = (z0 + 0.052f).coerceAtMost(1.10f)
+                        val z0 = Perspective3D.roadSegmentZ(seg, numSegments, state.scrollOffset)
+                        val z1 = (z0 + 0.052f).coerceAtMost(1.12f)
                         val p0 = Perspective3D.depthProgress(z0)
                         val p1 = Perspective3D.depthProgress(z1)
                         val y0 = Perspective3D.groundYAt(p0, h)
@@ -728,28 +756,37 @@ fun CityRunnerScreen(
                         val cx0 = w * 0.5f + cameraShiftX * (1f - p0 * 0.65f)
                         val cx1 = w * 0.5f + cameraShiftX * (1f - p1 * 0.65f)
 
-                        // Left & Right Lane Dividers (lanes 0 | 1 | 2)
+                        // Subtle transverse asphalt seam band reinforcing forward surface flow
+                        drawLine(
+                            color = Color.White.copy(alpha = lerpF(0.02f, 0.08f, p0)),
+                            start = Offset(cx0 - rh0 * 0.96f, y0),
+                            end = Offset(cx0 + rh0 * 0.96f, y0),
+                            strokeWidth = lerpF(0.7f, 2.2f, p0)
+                        )
+
+                        // Left & Right Lane Dividers (lanes 0 | 1 | 2) growing smoothly toward camera
                         for (divSign in listOf(-0.333f, 0.333f)) {
                             drawLine(
-                                color = Color(0xFFF9E79F).copy(alpha = lerpF(0.22f, 0.90f, p0)),
+                                color = Color(0xFFF9E79F).copy(alpha = lerpF(0.24f, 0.94f, p0)),
                                 start = Offset(cx0 + rh0 * divSign, y0),
                                 end = Offset(cx1 + rh1 * divSign, y1),
-                                strokeWidth = lerpF(1.2f, 7.5f, p0)
+                                strokeWidth = lerpF(1.3f, 7.8f, p0),
+                                cap = StrokeCap.Round
                             )
                         }
 
                         // Concrete sidewalk slab joints
                         drawLine(
-                            color = Color.Black.copy(alpha = 0.20f),
+                            color = Color.Black.copy(alpha = lerpF(0.10f, 0.24f, p0)),
                             start = Offset(cx0 - wh0, y0),
                             end = Offset(cx0 - rh0, y0),
-                            strokeWidth = lerpF(0.9f, 2.8f, p0)
+                            strokeWidth = lerpF(0.9f, 3.0f, p0)
                         )
                         drawLine(
-                            color = Color.Black.copy(alpha = 0.20f),
+                            color = Color.Black.copy(alpha = lerpF(0.10f, 0.24f, p0)),
                             start = Offset(cx0 + rh0, y0),
                             end = Offset(cx0 + wh0, y0),
-                            strokeWidth = lerpF(0.9f, 2.8f, p0)
+                            strokeWidth = lerpF(0.9f, 3.0f, p0)
                         )
                     }
 
@@ -768,13 +805,13 @@ fun CityRunnerScreen(
                     )
 
                     // 4. Large, Realistic 2-Story 3D Suburban Houses, Yards, Trees & Streetlamps (back-to-front!)
-                    val houseSlots = 7
-                    val houseList = (0 until houseSlots).map { i ->
-                        val rawZ = ((i + state.scrollOffset * 1.45f) % houseSlots) / houseSlots.toFloat()
-                        val zCenter = 0.05f + rawZ * 1.07f
-                        val houseSeed = (i + (state.scrollOffset * 1.45f).toInt())
-                        zCenter to houseSeed
-                    }.sortedBy { it.first }
+                    // Continuous world-Z slot mapping: zero backward wrap snaps and stable architectural IDs!
+                    val houseList = Perspective3D.houseSlotPositions(
+                        houseSlots = 7,
+                        scrollOffset = state.scrollOffset,
+                        zMin = 0.04f,
+                        zSpan = 1.10f
+                    )
 
                     for ((zPos, seed) in houseList) {
                         if (zPos < 0.07f) continue
@@ -860,7 +897,7 @@ fun CityRunnerScreen(
                     val isCoffeeTurbo = state.activeAbility == CharacterAbility.COFFEE_BOOST && state.activeAbilityRemainingSec > 0f
                     if (state.speedBoostSec > 0f || isCoffeeTurbo) {
                         for (s in 0..5) {
-                            val sz = ((s / 6f) + state.scrollOffset * 2.5f) % 1f
+                            val sz = (((s / 6f) + state.scrollOffset * 2.4f) % 1f + 1f) % 1f
                             val p0 = Perspective3D.depthProgress(sz)
                             val p1 = Perspective3D.depthProgress((sz + 0.14f).coerceAtMost(1f))
                             val sy0 = Perspective3D.groundYAt(p0, h)
@@ -920,7 +957,7 @@ fun CityRunnerScreen(
                 }
 
                 // Layer 3A: Depth-sorted 3D Road Entities AHEAD of the runner (back-to-front occlusion!)
-                val playerZ = 0.74f
+                val playerZ = 0.75f
                 val sortedEntities = state.entities.sortedBy { it.y }
                 sortedEntities.forEach { entity ->
                     if (entity.y in 0.05f..playerZ) {
@@ -938,7 +975,7 @@ fun CityRunnerScreen(
                     }
                 }
 
-                // Layer 3B: Active Articulated 3D Running Family Member in Eye-Level Chase Perspective!
+                // Layer 3B: Active 3D Runner seen FROM BEHIND (Subway Surfers third-person chase perspective!)
                 val playerPt = Perspective3D.projectRoadPoint(
                     lane = state.playerVisualLane,
                     z = playerZ,
@@ -947,19 +984,20 @@ fun CityRunnerScreen(
                     cameraShiftX = cameraShiftX
                 )
                 val invulnAlpha = if (state.invulnerableSec > 0f && ((state.invulnerableSec * 12).toInt() % 2 == 0)) 0.55f else 1f
-                val runnerHeightDp = 148.dp
+                val runnerHeightDp = 150.dp
 
                 Box(
                     modifier = Modifier
-                        .offset {
-                            val halfW = (runnerHeightDp * 0.36f).toPx()
-                            val fullH = runnerHeightDp.toPx()
-                            IntOffset(
-                                x = (playerPt.x - halfW).roundToInt(),
-                                y = (playerPt.y - fullH * 0.92f).roundToInt()
-                            )
-                        }
-                        .alpha(invulnAlpha),
+                        .layout { measurable, constraints ->
+                            val placeable = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0))
+                            val badgeBelowFeetPx = 18.dp.roundToPx()
+                            layout(placeable.width, placeable.height) {
+                                placeable.placeRelative(
+                                    x = (playerPt.x - placeable.width * 0.5f).roundToInt(),
+                                    y = (playerPt.y - placeable.height + badgeBelowFeetPx).roundToInt()
+                                )
+                            }
+                        },
                     contentAlignment = Alignment.BottomCenter
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -967,10 +1005,13 @@ fun CityRunnerScreen(
                         val isStealthActive = state.activeAbility == CharacterAbility.STEALTH_MODE && state.activeAbilityRemainingSec > 0f
                         val isMagnetActive = state.activeAbility == CharacterAbility.WIFI_MAGNET && state.activeAbilityRemainingSec > 0f
                         val isCoffeeActive = state.activeAbility == CharacterAbility.COFFEE_BOOST && state.activeAbilityRemainingSec > 0f
-                        AnimatedRunnerFigure(
+                        val activeVehUpgrades = state.activeVehicleState.vehicle?.let { state.vehicleUpgradeFor(it) }
+                        VehicleRunner3DComposite(
                             character = state.selectedRunner,
                             runPhase = state.runAnimPhase,
                             height = runnerHeightDp,
+                            vehicleState = state.activeVehicleState,
+                            vehicleUpgrades = activeVehUpgrades,
                             leanTilt = state.playerLaneTilt,
                             holdingPhone = true,
                             inWifiZone = state.inWifiZone,
@@ -985,15 +1026,24 @@ fun CityRunnerScreen(
                             showDust = true,
                             jumpHeight = state.playerJumpHeight,
                             isSliding = state.playerSlideSec > 0f,
-                            chasePerspective = true
+                            chasePerspective = true,
+                            isHitReacting = state.playerHitReactionSec > 0f,
+                            isCelebrating = state.playerCelebrateSec > 0f,
+                            isDodging = state.playerDodgeSec > 0f,
+                            visualAlpha = invulnAlpha
                         )
                         Surface(
                             shape = RoundedCornerShape(8.dp),
                             color = state.selectedRunner.accentColor,
                             shadowElevation = 4.dp
                         ) {
+                            val badgeVehicleEmoji = if (state.isVehicleRidingOrTransitioning) {
+                                "${state.activeVehicleState.vehicle?.emoji.orEmpty()} "
+                            } else {
+                                ""
+                            }
                             Text(
-                                text = state.selectedRunner.displayName,
+                                text = "$badgeVehicleEmoji${state.selectedRunner.displayName}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color.White,
                                 fontWeight = FontWeight.ExtraBold,
@@ -1020,9 +1070,10 @@ fun CityRunnerScreen(
                     }
                 }
 
-                // Layer 3D: Articulated 3D Running Caro (La Madre) chasing right behind in foreground perspective!
+                // Layer 3D: Active 3D Chaser seen FROM BEHIND pursuing right on the runner's heels!
+                val activeChaser = state.activeChaser
                 val caroCloseness = (1f - state.caroDistance / 100f).coerceIn(0f, 1f)
-                val caroZ = (0.985f - caroCloseness * 0.135f).coerceIn(0.84f, 0.99f)
+                val caroZ = (0.99f - caroCloseness * 0.135f).coerceIn(0.855f, 0.99f)
                 val caroPt = Perspective3D.projectRoadPoint(
                     lane = state.caroVisualLane,
                     z = caroZ,
@@ -1030,30 +1081,34 @@ fun CityRunnerScreen(
                     heightPx = heightPx,
                     cameraShiftX = cameraShiftX
                 )
-                val caroHeightDp = (134f + caroCloseness * 20f).dp
+                val caroHeightDp = (138f + caroCloseness * 22f).dp
 
                 Box(
-                    modifier = Modifier.offset {
-                        val halfW = (caroHeightDp * 0.36f).toPx()
-                        val fullH = caroHeightDp.toPx()
-                        IntOffset(
-                            x = (caroPt.x - halfW).roundToInt(),
-                            y = (caroPt.y - fullH * 0.92f).roundToInt()
-                        )
-                    },
+                    modifier = Modifier
+                        .layout { measurable, constraints ->
+                            val placeable = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0))
+                            val footPaddingPx = (caroHeightDp * 0.07f).roundToPx()
+                            layout(placeable.width, placeable.height) {
+                                placeable.placeRelative(
+                                    x = (caroPt.x - placeable.width * 0.5f).roundToInt(),
+                                    y = (caroPt.y - placeable.height + footPaddingPx).roundToInt()
+                                )
+                            }
+                        }
+                        .testTag("active_chaser_${activeChaser.id}"),
                     contentAlignment = Alignment.BottomCenter
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = Color.White,
-                            border = BorderStroke(1.5.dp, BerryMom),
+                            border = BorderStroke(1.5.dp, activeChaser.accentColor),
                             shadowElevation = 5.dp
                         ) {
                             Text(
                                 text = state.caroQuote,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = BerryMom,
+                                color = activeChaser.accentColor,
                                 fontWeight = FontWeight.ExtraBold,
                                 maxLines = 1,
                                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
@@ -1061,15 +1116,17 @@ fun CityRunnerScreen(
                         }
                         Spacer(modifier = Modifier.height(2.dp))
                         val caroLoadout = state.loadoutFor(FamilyCharacter.CARO)
-                        AnimatedRunnerFigure(
-                            character = FamilyCharacter.CARO,
+                        AnimatedChaserFigure(
+                            chaser = activeChaser,
                             runPhase = state.runAnimPhase * 1.18f + 1.2f,
                             height = caroHeightDp,
                             leanTilt = (state.playerVisualLane - state.caroVisualLane).coerceIn(-0.6f, 0.6f),
-                            holdingPhone = false,
                             warningAura = state.caroDrainingEnergy,
-                            outfitStyle = caroLoadout.outfit,
-                            accessoryStyle = caroLoadout.accessory,
+                            isFrustrated = state.chaserFrustratedSec > 0f,
+                            isSurging = state.chaserSurgeSec > 0f,
+                            entranceProgress = state.chaserEntranceProgress,
+                            caroOutfitStyle = caroLoadout.outfit,
+                            caroAccessoryStyle = caroLoadout.accessory,
                             showDust = true,
                             chasePerspective = true
                         )
@@ -1083,8 +1140,23 @@ fun CityRunnerScreen(
                     }
                 }
 
-                // Foreground 3D Atmospheric Weather Overlay (Falling Rain Streaks, Lighting Grade & Lightning Flash!)
+                // Foreground 3D Atmospheric Weather Overlay + Radial Speed Lines & Floating Motes!
+                val isCoffeeTurboOverlay = state.activeAbility == CharacterAbility.COFFEE_BOOST && state.activeAbilityRemainingSec > 0f
+                val speedIntensity = when {
+                    state.speedBoostSec > 0f || isCoffeeTurboOverlay -> 0.95f
+                    state.isVehicleRidingOrTransitioning -> 0.74f
+                    state.chaserSurgeSec > 0f || state.caroDrainingEnergy -> 0.62f
+                    state.inWifiZone -> 0.48f
+                    else -> (0.22f + (state.level - 1) * 0.07f).coerceIn(0.22f, 0.48f)
+                }
                 Canvas(modifier = Modifier.fillMaxSize()) {
+                    drawSpeedLinesAndAmbientMotes(
+                        timeSec = state.weatherTimeSec,
+                        speedIntensity = speedIntensity,
+                        nightFactor = nightFactor,
+                        sunsetFactor = sunsetFactor,
+                        accentColor = if (state.chaserSurgeSec > 0f) activeChaser.accentColor else WifiCyan
+                    )
                     drawWeatherAtmosphereOverlay(
                         horizonY = Perspective3D.horizonY(size.height),
                         rainIntensity = rainIntensity,
@@ -1179,7 +1251,7 @@ fun CityRunnerScreen(
                     exit = fadeOut(),
                     modifier = Modifier
                         .align(Alignment.BottomStart)
-                        .padding(start = 10.dp, bottom = 14.dp, end = 104.dp)
+                        .padding(start = 10.dp, bottom = 96.dp, end = 104.dp)
                 ) {
                     Surface(
                         shape = RoundedCornerShape(14.dp),
@@ -1189,7 +1261,7 @@ fun CityRunnerScreen(
                         modifier = Modifier.testTag("gesture_hint_pill")
                     ) {
                         Text(
-                            text = "⬅️➡️ Carril · ⬆️ Saltar · ⬇️ Deslizar · 👆 Poder",
+                            text = "⬅️➡️ Carril · ⬆️ Saltar · ⬇️ Deslizar · 🛴 Vehículo · 👆 Poder",
                             style = MaterialTheme.typography.labelSmall,
                             color = Color.White,
                             fontWeight = FontWeight.Bold,
@@ -1198,13 +1270,58 @@ fun CityRunnerScreen(
                     }
                 }
 
-                // Floating Circular Active Ability Button with Radial Cooldown Meter
+                // Active Chaser Special Ability Banner (Régimen Estricto / Tarea Urgente / Control Parental)
+                ChaserAbilityActiveBanner(
+                    ability = state.activeChaserAbility,
+                    remainingSec = state.chaserAbilityRemainingSec,
+                    runnerBlockedSec = state.runnerAbilityBlockedSec,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(start = 10.dp, top = if (state.levelBannerText != null) 58.dp else 10.dp)
+                )
+
+                // Caro's strictly IN-GAME fictional notification stack
+                CaroInGameNotificationsStack(
+                    notifications = state.caroNotifications,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = if (state.levelBannerText != null) 62.dp else 12.dp)
+                )
+
+                // Interactive Quick Challenge Overlay (Nutrition Choice / Mental Math / Focus Alert)
+                QuickChallengeOverlayCard(
+                    challenge = state.activeQuickChallenge,
+                    onSelectOption = onAnswerQuickChallenge,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 102.dp)
+                )
+
+                // Floating Circular Exclusive Escape Vehicle Button (bottom-left, coexists with Ability button)
+                state.selectedVehicle?.let { vehicle ->
+                    val vehUpgrades = state.vehicleUpgradeFor(vehicle)
+                    VehicleControlButton(
+                        vehicle = vehicle,
+                        upgrades = vehUpgrades,
+                        vehicleState = state.activeVehicleState,
+                        cooldownRemainingSec = state.selectedVehicleCooldownSec,
+                        pulse = wifiPulse,
+                        onClick = onActivateOrDismountVehicle,
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(start = 14.dp, bottom = 14.dp)
+                    )
+                }
+
+                // Floating Circular Active Ability Button with Radial Cooldown Meter & Caro Lock Indicator
                 state.selectedAbility?.let { ability ->
                     ActiveAbilityButton(
                         ability = ability,
                         isActive = state.isSelectedAbilityActive,
                         activeRemainingSec = state.activeAbilityRemainingSec,
                         cooldownRemainingSec = state.selectedAbilityCooldownSec,
+                        isBlockedByCaro = state.isRunnerAbilityBlockedByCaro,
+                        blockedRemainingSec = state.runnerAbilityBlockedSec,
                         pulse = wifiPulse,
                         onClick = onActivateAbility,
                         modifier = Modifier
@@ -1212,6 +1329,12 @@ fun CityRunnerScreen(
                             .padding(end = 14.dp, bottom = 14.dp)
                     )
                 }
+
+                // Final Boss Dramatic Intro Presentation Overlay
+                BossIntroCinematicOverlay(
+                    bossState = state.bossState,
+                    modifier = Modifier.fillMaxSize()
+                )
             }
         }
 
@@ -1490,13 +1613,43 @@ private fun RoadEntity3DSprite(
         }
 
         EntityType.CHORE_OBSTACLE -> {
+            val highBg = when (entity.obstacleTheme) {
+                ObstacleTheme.NUTRITION_SNACK -> Color(0xFF880E4F)
+                ObstacleTheme.NUTRITION_FITNESS -> Color(0xFF00695C)
+                ObstacleTheme.SCHOOL_HOMEWORK -> Color(0xFF283593)
+                ObstacleTheme.DIGITAL_DISTRACTION -> Color(0xFF880E4F)
+                ObstacleTheme.FAMILY_CHORE -> Color(0xFF7B1FA2)
+            }
+            val highBorder = when (entity.obstacleTheme) {
+                ObstacleTheme.NUTRITION_SNACK -> Color(0xFFFF80AB)
+                ObstacleTheme.NUTRITION_FITNESS -> Color(0xFF69F0AE)
+                ObstacleTheme.SCHOOL_HOMEWORK -> Color(0xFFFFB74D)
+                ObstacleTheme.DIGITAL_DISTRACTION -> Color(0xFFFF4081)
+                ObstacleTheme.FAMILY_CHORE -> WifiCyan
+            }
+            val lowBg = when (entity.obstacleTheme) {
+                ObstacleTheme.NUTRITION_SNACK -> Color(0xFFAD1457)
+                ObstacleTheme.NUTRITION_FITNESS -> Color(0xFF00796B)
+                ObstacleTheme.SCHOOL_HOMEWORK -> Color(0xFFBF360C)
+                ObstacleTheme.DIGITAL_DISTRACTION -> Color(0xFFC2185B)
+                ObstacleTheme.FAMILY_CHORE -> Color(0xFFB71C1C)
+            }
+            val lowBorder = when (entity.obstacleTheme) {
+                ObstacleTheme.NUTRITION_SNACK -> Color(0xFFFFD54F)
+                ObstacleTheme.NUTRITION_FITNESS -> Color(0xFF69F0AE)
+                ObstacleTheme.SCHOOL_HOMEWORK -> Color(0xFFFFD54F)
+                ObstacleTheme.DIGITAL_DISTRACTION -> MangoGold
+                ObstacleTheme.FAMILY_CHORE -> MangoGold
+            }
+            val badgeEmoji = entity.obstacleEmoji.ifEmpty { "⚠️" }
+
             if (entity.isHighObstacle) {
                 // Overhead Street Barrier Gantry (clear gap underneath to slide through!)
                 Box(
                     modifier = Modifier
                         .offset {
                             IntOffset(
-                                x = (point.x - 52.dp.toPx()).roundToInt(),
+                                x = (point.x - 54.dp.toPx()).roundToInt(),
                                 y = (point.y - 76.dp.toPx()).roundToInt()
                             )
                         }
@@ -1505,8 +1658,8 @@ private fun RoadEntity3DSprite(
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Surface(
                             shape = RoundedCornerShape(14.dp),
-                            color = Color(0xFF7B1FA2),
-                            border = BorderStroke(2.dp, WifiCyan),
+                            color = highBg,
+                            border = BorderStroke(2.dp, highBorder),
                             shadowElevation = 10.dp
                         ) {
                             Column(
@@ -1518,11 +1671,9 @@ private fun RoadEntity3DSprite(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Warning,
-                                        contentDescription = null,
-                                        tint = MangoGold,
-                                        modifier = Modifier.size(16.dp)
+                                    Text(
+                                        text = badgeEmoji,
+                                        fontSize = 14.sp
                                     )
                                     Text(
                                         text = entity.label,
@@ -1536,7 +1687,7 @@ private fun RoadEntity3DSprite(
                                     text = "⬇️ DESLIZA",
                                     fontSize = 9.sp,
                                     fontWeight = FontWeight.ExtraBold,
-                                    color = WifiCyan
+                                    color = highBorder
                                 )
                             }
                         }
@@ -1571,7 +1722,7 @@ private fun RoadEntity3DSprite(
                     modifier = Modifier
                         .offset {
                             IntOffset(
-                                x = (point.x - 48.dp.toPx()).roundToInt(),
+                                x = (point.x - 50.dp.toPx()).roundToInt(),
                                 y = (point.y - 38.dp.toPx()).roundToInt()
                             )
                         }
@@ -1580,8 +1731,8 @@ private fun RoadEntity3DSprite(
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Surface(
                             shape = RoundedCornerShape(14.dp),
-                            color = Color(0xFFB71C1C),
-                            border = BorderStroke(2.dp, MangoGold),
+                            color = lowBg,
+                            border = BorderStroke(2.dp, lowBorder),
                             shadowElevation = 8.dp
                         ) {
                             Column(
@@ -1593,11 +1744,9 @@ private fun RoadEntity3DSprite(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Warning,
-                                        contentDescription = null,
-                                        tint = MangoGold,
-                                        modifier = Modifier.size(16.dp)
+                                    Text(
+                                        text = badgeEmoji,
+                                        fontSize = 14.sp
                                     )
                                     Text(
                                         text = entity.label,
@@ -1611,7 +1760,7 @@ private fun RoadEntity3DSprite(
                                     text = "⬆️ SALTA",
                                     fontSize = 9.sp,
                                     fontWeight = FontWeight.ExtraBold,
-                                    color = MangoGold
+                                    color = lowBorder
                                 )
                             }
                         }
@@ -1805,6 +1954,52 @@ private fun RoadEntity3DSprite(
                 }
             }
         }
+
+        EntityType.HYDRATION_PICKUP -> {
+            Box(
+                modifier = Modifier
+                    .offset {
+                        IntOffset(
+                            x = (point.x - 30.dp.toPx()).roundToInt(),
+                            y = (point.y - 36.dp.toPx()).roundToInt()
+                        )
+                    }
+                    .scale(itemScale),
+                contentAlignment = Alignment.BottomCenter
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Surface(
+                        shape = CircleShape,
+                        color = Color(0xFF004D40),
+                        border = BorderStroke(3.dp, Color(0xFF69F0AE)),
+                        shadowElevation = 10.dp,
+                        modifier = Modifier.size(58.dp)
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Text(
+                                text = entity.obstacleEmoji.ifEmpty { "💧" },
+                                fontSize = 22.sp
+                            )
+                            Text(
+                                text = "+⚡",
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color(0xFF69F0AE)
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .padding(top = 2.dp)
+                            .size(width = 40.dp, height = 7.dp)
+                            .background(Color.Black.copy(alpha = 0.42f), CircleShape)
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -1814,18 +2009,22 @@ private fun ActiveAbilityButton(
     isActive: Boolean,
     activeRemainingSec: Float,
     cooldownRemainingSec: Float,
+    isBlockedByCaro: Boolean = false,
+    blockedRemainingSec: Float = 0f,
     pulse: Float,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val isReady = !isActive && cooldownRemainingSec <= 0.05f
+    val isReady = !isActive && !isBlockedByCaro && cooldownRemainingSec <= 0.05f
     val progress = when {
+        isBlockedByCaro -> 0f
         isActive -> (activeRemainingSec / ability.durationSec).coerceIn(0f, 1f)
         isReady -> 1f
         else -> (1f - cooldownRemainingSec / ability.cooldownSec).coerceIn(0f, 1f)
     }
 
     val statusDescription = when {
+        isBlockedByCaro -> "${ability.displayName} bloqueado temporalmente por Control Parental en el juego"
         isActive -> "${ability.displayName} activo, quedan ${String.format(Locale.US, "%.1f", activeRemainingSec)} segundos"
         isReady -> "Activar ${ability.displayName}, habilidad lista"
         else -> "${ability.displayName} recargando, ${ceil(cooldownRemainingSec).toInt()} segundos restantes"
@@ -1860,9 +2059,10 @@ private fun ActiveAbilityButton(
 
             Surface(
                 onClick = onClick,
-                enabled = isReady,
+                enabled = isReady || isBlockedByCaro,
                 shape = CircleShape,
                 color = when {
+                    isBlockedByCaro -> Color(0xFF4A0E2E).copy(alpha = 0.92f)
                     isActive -> ability.accentColor.copy(alpha = 0.32f)
                     isReady -> ArcadeIndigoDark.copy(alpha = 0.94f)
                     else -> ArcadeIndigoDark.copy(alpha = 0.84f)
@@ -1887,7 +2087,7 @@ private fun ActiveAbilityButton(
 
                         // Track background ring
                         drawArc(
-                            color = Color.White.copy(alpha = 0.18f),
+                            color = if (isBlockedByCaro) SunsetCoral.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.18f),
                             startAngle = 0f,
                             sweepAngle = 360f,
                             useCenter = false,
@@ -1917,12 +2117,13 @@ private fun ActiveAbilityButton(
                         verticalArrangement = Arrangement.Center
                     ) {
                         Text(
-                            text = ability.emoji,
+                            text = if (isBlockedByCaro) "🔒" else ability.emoji,
                             fontSize = 22.sp,
-                            modifier = Modifier.alpha(if (isReady || isActive) 1f else 0.45f)
+                            modifier = Modifier.alpha(if (isReady || isActive || isBlockedByCaro) 1f else 0.45f)
                         )
                         Text(
                             text = when {
+                                isBlockedByCaro -> "${ceil(blockedRemainingSec).toInt()}s"
                                 isActive -> "${String.format(Locale.US, "%.1f", activeRemainingSec)}s"
                                 isReady -> ability.shortButtonLabel
                                 else -> "${ceil(cooldownRemainingSec).toInt()}s"
@@ -1930,6 +2131,7 @@ private fun ActiveAbilityButton(
                             fontSize = 9.5.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = when {
+                                isBlockedByCaro -> SunsetCoral
                                 isActive -> Color.White
                                 isReady -> ability.accentColor
                                 else -> Color.White.copy(alpha = 0.85f)
@@ -1941,28 +2143,30 @@ private fun ActiveAbilityButton(
             }
         }
 
-        // Compact status badge below button ("¡LISTO!" / "ACTIVO" / "RECARGA")
+        // Compact status badge below button ("🔒 BLOQ" / "¡LISTO!" / "ACTIVO" / "RECARGA")
         Surface(
             shape = RoundedCornerShape(8.dp),
             color = when {
+                isBlockedByCaro -> SunsetCoral
                 isActive -> ability.accentColor
                 isReady -> ability.accentColor
                 else -> ArcadeIndigoDark.copy(alpha = 0.85f)
             },
             border = BorderStroke(
                 width = 1.dp,
-                color = if (isReady || isActive) Color.White.copy(alpha = 0.9f) else Color.White.copy(alpha = 0.25f)
+                color = if (isReady || isActive || isBlockedByCaro) Color.White.copy(alpha = 0.9f) else Color.White.copy(alpha = 0.25f)
             )
         ) {
             Text(
                 text = when {
+                    isBlockedByCaro -> "🔒 BLOQ"
                     isActive -> "ACTIVO"
                     isReady -> "¡LISTO!"
                     else -> ability.shortButtonLabel
                 },
                 fontSize = 8.5.sp,
                 fontWeight = FontWeight.ExtraBold,
-                color = if (isReady || isActive) ArcadeIndigoDark else Color.White.copy(alpha = 0.72f),
+                color = if (isBlockedByCaro) Color.White else if (isReady || isActive) ArcadeIndigoDark else Color.White.copy(alpha = 0.72f),
                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp)
             )
         }

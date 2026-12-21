@@ -21,6 +21,15 @@ import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.sin
 
+enum class CharacterExpression {
+    NORMAL,
+    EXCITED,
+    HIT_WINCE,
+    CELEBRATING,
+    DETERMINED,
+    FRUSTRATED
+}
+
 internal data class CharacterOutfitPalette(
     val shirtLight: Color,
     val shirtDark: Color,
@@ -366,7 +375,7 @@ internal fun DrawScope.drawSculptedTorsoAndPelvis3D(
     val leftWaistX = cx - waistW * 0.5f
     val rightWaistX = cx + waistW * 0.5f
 
-    // 1. Sculpted organic neck connecting shoulders to head
+    // 1. Sculpted organic neck connecting shoulders to head + soft under-chin ambient occlusion
     val neckW = shoulderW * 0.26f
     drawTaperedLimb3D(
         start = Offset(cx + spineTwistPx * 0.25f, shoulderY - torsoH * 0.26f),
@@ -375,6 +384,11 @@ internal fun DrawScope.drawSculptedTorsoAndPelvis3D(
         endRadius = neckW * 0.56f,
         lightColor = outfit.skinLight,
         darkColor = outfit.skinDark
+    )
+    drawOval(
+        color = Color.Black.copy(alpha = 0.20f),
+        topLeft = Offset(cx + spineTwistPx * 0.25f - neckW * 0.52f, shoulderY - torsoH * 0.22f),
+        size = Size(neckW * 1.04f, torsoH * 0.14f)
     )
 
     // 2. Sculpted 3D Torso path with curved collarbone/shoulders & slight natural waist taper
@@ -576,7 +590,8 @@ internal fun DrawScope.drawRealisticHeadAndHair3D(
     blinkProgress: Float,
     skinLight: Color,
     skinMid: Color,
-    skinDark: Color
+    skinDark: Color,
+    expression: CharacterExpression = if (character == FamilyCharacter.CARO) CharacterExpression.DETERMINED else CharacterExpression.NORMAL
 ) {
     val hairDark = Color(0xFF281A14)
     val hairMid = Color(0xFF432C21)
@@ -775,48 +790,83 @@ internal fun DrawScope.drawRealisticHeadAndHair3D(
             )
         }
 
-        // Expressive Animated Eyes with natural blinking & glossy catchlights
-        val eyeOpenScale = (1f - blinkProgress).coerceIn(0.08f, 1f)
+        // Expressive Animated Eyes with natural blinking, wince/happy squint & glossy catchlights
+        val eyeOpenScale = when (expression) {
+            CharacterExpression.HIT_WINCE -> 0.14f
+            else -> (1f - blinkProgress).coerceIn(0.08f, 1f)
+        }
         val eyeY = headCenter.y + headRadius * 0.04f
         val eyeSpacing = headRadius * 0.38f
-        val eyeR = headRadius * 0.175f
+        val eyeR = headRadius * 0.185f
         for (side in listOf(-1f, 1f)) {
             val ex = headCenter.x + side * eyeSpacing + lookShiftX
-            if (eyeOpenScale > 0.22f) {
+            if (expression == CharacterExpression.HIT_WINCE) {
+                // Comedic "> <" impact wince eyes!
+                val d = eyeR * 0.72f
+                drawLine(
+                    color = Color(0xFF281A14),
+                    start = Offset(ex - side * d, eyeY - d * 0.6f),
+                    end = Offset(ex + side * d * 0.5f, eyeY),
+                    strokeWidth = 2.2.dp.toPx(),
+                    cap = StrokeCap.Round
+                )
+                drawLine(
+                    color = Color(0xFF281A14),
+                    start = Offset(ex - side * d, eyeY + d * 0.6f),
+                    end = Offset(ex + side * d * 0.5f, eyeY),
+                    strokeWidth = 2.2.dp.toPx(),
+                    cap = StrokeCap.Round
+                )
+            } else if (eyeOpenScale > 0.22f) {
+                // Crisp sclera highlight ring for true Pixar cartoon 3D depth!
+                drawOval(
+                    color = Color(0xFFFFFBF8),
+                    topLeft = Offset(ex - eyeR * 1.12f, eyeY - eyeR * 1.06f * eyeOpenScale),
+                    size = Size(eyeR * 2.24f, eyeR * 2.12f * eyeOpenScale)
+                )
                 // Dark glossy iris/pupil
                 drawOval(
-                    color = Color(0xFF171312),
-                    topLeft = Offset(ex - eyeR, eyeY - eyeR * eyeOpenScale),
-                    size = Size(eyeR * 2f, eyeR * 2f * eyeOpenScale)
+                    color = Color(0xFF1A1412),
+                    topLeft = Offset(ex - eyeR * 0.88f, eyeY - eyeR * 0.88f * eyeOpenScale),
+                    size = Size(eyeR * 1.76f, eyeR * 1.76f * eyeOpenScale)
                 )
-                // Warm brown iris rim tint
+                // Warm amber-brown iris glow ring
                 drawArc(
-                    color = Color(0xFF5D3A26).copy(alpha = 0.72f),
-                    startAngle = 25f,
-                    sweepAngle = 130f,
+                    color = Color(0xFF7B4B2A).copy(alpha = 0.85f),
+                    startAngle = 20f,
+                    sweepAngle = 140f,
                     useCenter = false,
-                    topLeft = Offset(ex - eyeR * 0.78f, eyeY - eyeR * 0.78f * eyeOpenScale),
-                    size = Size(eyeR * 1.56f, eyeR * 1.56f * eyeOpenScale),
-                    style = Stroke(width = (eyeR * 0.24f).coerceAtLeast(1f))
+                    topLeft = Offset(ex - eyeR * 0.70f, eyeY - eyeR * 0.70f * eyeOpenScale),
+                    size = Size(eyeR * 1.40f, eyeR * 1.40f * eyeOpenScale),
+                    style = Stroke(width = (eyeR * 0.26f).coerceAtLeast(1.1f))
                 )
-                // Dual animated specular catchlights (brings character instantly to life!)
+                // Dual animated specular catchlights
                 drawCircle(
                     color = Color.White,
-                    radius = eyeR * 0.34f,
-                    center = Offset(ex - eyeR * 0.30f, eyeY - eyeR * 0.28f * eyeOpenScale)
+                    radius = eyeR * 0.32f,
+                    center = Offset(ex - eyeR * 0.28f, eyeY - eyeR * 0.26f * eyeOpenScale)
                 )
                 drawCircle(
-                    color = Color.White.copy(alpha = 0.85f),
-                    radius = eyeR * 0.16f,
-                    center = Offset(ex + eyeR * 0.28f, eyeY + eyeR * 0.24f * eyeOpenScale)
+                    color = Color.White.copy(alpha = 0.88f),
+                    radius = eyeR * 0.15f,
+                    center = Offset(ex + eyeR * 0.26f, eyeY + eyeR * 0.22f * eyeOpenScale)
                 )
-                // Subtle eyelashes for Giuly, Ludma & Caro
+                // Upper eyelid crease & eyelashes
+                drawArc(
+                    color = Color(0xFF1F1613),
+                    startAngle = 195f,
+                    sweepAngle = 150f,
+                    useCenter = false,
+                    topLeft = Offset(ex - eyeR * 1.12f, eyeY - eyeR * 1.08f * eyeOpenScale),
+                    size = Size(eyeR * 2.24f, eyeR * 1.60f * eyeOpenScale),
+                    style = Stroke(width = (eyeR * 0.22f).coerceAtLeast(1.3f), cap = StrokeCap.Round)
+                )
                 if (character != FamilyCharacter.NESTOR) {
                     drawLine(
                         color = Color(0xFF1A1412),
-                        start = Offset(ex + side * eyeR * 0.72f, eyeY - eyeR * 0.42f * eyeOpenScale),
-                        end = Offset(ex + side * eyeR * 1.24f, eyeY - eyeR * 0.72f * eyeOpenScale),
-                        strokeWidth = (eyeR * 0.28f).coerceAtLeast(1.2f),
+                        start = Offset(ex + side * eyeR * 0.85f, eyeY - eyeR * 0.38f * eyeOpenScale),
+                        end = Offset(ex + side * eyeR * 1.38f, eyeY - eyeR * 0.74f * eyeOpenScale),
+                        strokeWidth = (eyeR * 0.24f).coerceAtLeast(1.2f),
                         cap = StrokeCap.Round
                     )
                 }
@@ -833,14 +883,18 @@ internal fun DrawScope.drawRealisticHeadAndHair3D(
                 )
             }
 
-            // Expressive Eyebrows (Caro gets determined chasing brows; runners get cheerful arched brows!)
-            val browY = eyeY - headRadius * 0.30f
-            val browInnerTilt = if (character == FamilyCharacter.CARO) headRadius * 0.08f else -headRadius * 0.03f
+            // Expressive Eyebrows adapting dynamically to gameplay emotion!
+            val browY = eyeY - headRadius * (if (expression == CharacterExpression.EXCITED || expression == CharacterExpression.CELEBRATING) 0.36f else 0.31f)
+            val browInnerTilt = when (expression) {
+                CharacterExpression.DETERMINED, CharacterExpression.FRUSTRATED -> headRadius * 0.10f
+                CharacterExpression.HIT_WINCE -> -headRadius * 0.08f
+                else -> -headRadius * 0.03f
+            }
             drawLine(
                 color = hairMid,
-                start = Offset(ex - side * eyeR * 0.85f, browY + browInnerTilt),
-                end = Offset(ex + side * eyeR * 0.95f, browY - browInnerTilt * 0.5f),
-                strokeWidth = (headRadius * 0.11f).coerceAtLeast(2f),
+                start = Offset(ex - side * eyeR * 0.88f, browY + browInnerTilt),
+                end = Offset(ex + side * eyeR * 0.98f, browY - browInnerTilt * 0.55f),
+                strokeWidth = (headRadius * 0.115f).coerceAtLeast(2f),
                 cap = StrokeCap.Round
             )
         }
@@ -853,33 +907,71 @@ internal fun DrawScope.drawRealisticHeadAndHair3D(
             size = Size(headRadius * 0.18f, headRadius * 0.11f)
         )
         drawCircle(
-            color = Color.White.copy(alpha = 0.42f),
-            radius = headRadius * 0.045f,
+            color = Color.White.copy(alpha = 0.46f),
+            radius = headRadius * 0.048f,
             center = Offset(headCenter.x - headRadius * 0.02f + lookShiftX, noseY)
         )
 
-        // Friendly energetic smile (or Caro's determined pursed mouth)
+        // Expressive Mouth matching current gameplay animation state
         val mouthY = headCenter.y + headRadius * 0.48f
-        if (character == FamilyCharacter.CARO) {
-            drawArc(
-                color = Color(0xFF9C4D46),
-                startAngle = 205f,
-                sweepAngle = 130f,
-                useCenter = false,
-                topLeft = Offset(headCenter.x - headRadius * 0.22f + lookShiftX, mouthY),
-                size = Size(headRadius * 0.44f, headRadius * 0.18f),
-                style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round)
-            )
-        } else {
-            drawArc(
-                color = Color(0xFF9C4D46),
-                startAngle = 15f,
-                sweepAngle = 150f,
-                useCenter = false,
-                topLeft = Offset(headCenter.x - headRadius * 0.26f + lookShiftX, mouthY - headRadius * 0.10f),
-                size = Size(headRadius * 0.52f, headRadius * 0.26f),
-                style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round)
-            )
+        when (expression) {
+            CharacterExpression.FRUSTRATED -> {
+                drawOval(
+                    color = Color(0xFF7A2828),
+                    topLeft = Offset(headCenter.x - headRadius * 0.20f + lookShiftX, mouthY - headRadius * 0.04f),
+                    size = Size(headRadius * 0.40f, headRadius * 0.24f)
+                )
+            }
+            CharacterExpression.HIT_WINCE -> {
+                drawArc(
+                    color = Color(0xFF8C3D38),
+                    startAngle = 200f,
+                    sweepAngle = 140f,
+                    useCenter = false,
+                    topLeft = Offset(headCenter.x - headRadius * 0.22f + lookShiftX, mouthY),
+                    size = Size(headRadius * 0.44f, headRadius * 0.20f),
+                    style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round)
+                )
+            }
+            CharacterExpression.CELEBRATING, CharacterExpression.EXCITED -> {
+                drawArc(
+                    color = Color(0xFF9C3E3A),
+                    startAngle = 8f,
+                    sweepAngle = 164f,
+                    useCenter = true,
+                    topLeft = Offset(headCenter.x - headRadius * 0.28f + lookShiftX, mouthY - headRadius * 0.12f),
+                    size = Size(headRadius * 0.56f, headRadius * 0.34f)
+                )
+                drawLine(
+                    color = Color.White.copy(alpha = 0.92f),
+                    start = Offset(headCenter.x - headRadius * 0.20f + lookShiftX, mouthY + headRadius * 0.02f),
+                    end = Offset(headCenter.x + headRadius * 0.20f + lookShiftX, mouthY + headRadius * 0.02f),
+                    strokeWidth = 2.2.dp.toPx(),
+                    cap = StrokeCap.Round
+                )
+            }
+            CharacterExpression.DETERMINED -> {
+                drawArc(
+                    color = Color(0xFF9C4D46),
+                    startAngle = 205f,
+                    sweepAngle = 130f,
+                    useCenter = false,
+                    topLeft = Offset(headCenter.x - headRadius * 0.22f + lookShiftX, mouthY),
+                    size = Size(headRadius * 0.44f, headRadius * 0.18f),
+                    style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round)
+                )
+            }
+            CharacterExpression.NORMAL -> {
+                drawArc(
+                    color = Color(0xFF9C4D46),
+                    startAngle = 15f,
+                    sweepAngle = 150f,
+                    useCenter = false,
+                    topLeft = Offset(headCenter.x - headRadius * 0.26f + lookShiftX, mouthY - headRadius * 0.10f),
+                    size = Size(headRadius * 0.52f, headRadius * 0.26f),
+                    style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round)
+                )
+            }
         }
 
         // Front Sculpted Hair Top & Character-Accurate Bangs!

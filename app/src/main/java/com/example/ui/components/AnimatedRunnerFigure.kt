@@ -79,8 +79,45 @@ fun AnimatedRunnerFigure(
     showDust: Boolean = true,
     jumpHeight: Float = 0f,
     isSliding: Boolean = false,
-    chasePerspective: Boolean = false
+    chasePerspective: Boolean = false,
+    isHitReacting: Boolean = false,
+    isCelebrating: Boolean = false,
+    isFrustrated: Boolean = false,
+    isDodging: Boolean = false,
+    visualAlpha: Float = 1f
 ) {
+    // Use the high-resolution Pixar-style 3D cartoon sprite sheet (rear chase view in-run, front view in menus)
+    val targetSheetRes = if (chasePerspective) character.rearSpriteSheetRes else character.spriteSheetRes
+    if (rememberSpriteSheetBitmap(targetSheetRes) != null) {
+        SpriteRunnerFigure3D(
+            character = character,
+            runPhase = runPhase,
+            modifier = modifier,
+            height = height,
+            leanTilt = leanTilt,
+            holdingPhone = holdingPhone,
+            inWifiZone = inWifiZone,
+            warningAura = warningAura,
+            speedBoostActive = speedBoostActive,
+            shieldActive = shieldActive,
+            stealthActive = stealthActive,
+            coffeeBoostActive = coffeeBoostActive,
+            wifiMagnetActive = wifiMagnetActive,
+            outfitStyle = outfitStyle,
+            accessoryStyle = accessoryStyle,
+            showDust = showDust,
+            jumpHeight = jumpHeight,
+            isSliding = isSliding,
+            chasePerspective = chasePerspective,
+            isHitReacting = isHitReacting,
+            isCelebrating = isCelebrating,
+            isFrustrated = isFrustrated,
+            isDodging = isDodging,
+            visualAlpha = visualAlpha
+        )
+        return
+    }
+
     val outfit = outfitPaletteFor(character, outfitStyle)
     val width = if (chasePerspective) height * 0.74f else height * 0.80f
 
@@ -95,6 +132,21 @@ fun AnimatedRunnerFigure(
         targetValue = (jumpHeight / 0.28f).coerceIn(0f, 1f),
         animationSpec = spring(dampingRatio = 0.84f, stiffness = Spring.StiffnessMedium),
         label = "jumpBlend"
+    )
+    val hitBlend by animateFloatAsState(
+        targetValue = if (isHitReacting) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessMedium),
+        label = "hitBlend"
+    )
+    val celebrateBlend by animateFloatAsState(
+        targetValue = if (isCelebrating) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMediumLow),
+        label = "celebrateBlend"
+    )
+    val frustrationBlend by animateFloatAsState(
+        targetValue = if (isFrustrated) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.60f, stiffness = Spring.StiffnessMedium),
+        label = "frustrationBlend"
     )
     val smoothLean by animateFloatAsState(
         targetValue = leanTilt.coerceIn(-1f, 1f),
@@ -146,15 +198,30 @@ fun AnimatedRunnerFigure(
     val squashVal = landingSquash.value
     val figureAlpha = if (stealthActive) 0.52f + 0.14f * abs(sin(runPhase * 1.3f)) else 1f
 
+    val isAccelerated = speedBoostActive || coffeeBoostActive
+    val hitShakeDeg = hitBlend * sin(runPhase * 4.5f) * 14f
+    val frustrationShakeDeg = frustrationBlend * sin(runPhase * 5.2f) * 9f
+    val dodgeExtraDeg = if (isDodging) smoothLean * 8f else 0f
+    val accelLeanBoost = if (isAccelerated && chasePerspective) 3.5f * smoothLean else 0f
+
     val bodyTiltDeg = lerpFloat(
         a = lerpFloat(
-            a = smoothLean * (if (chasePerspective) 12.5f else 9.5f) + stride * (if (chasePerspective) 1.8f else 2.6f),
+            a = smoothLean * (if (chasePerspective) 12.5f else 9.5f) + stride * (if (chasePerspective) 1.8f else 2.6f) + dodgeExtraDeg + accelLeanBoost,
             b = smoothLean * 14f + 4f,
             t = jumpBlend
         ),
         b = smoothLean * 7f - 16f,
         t = slideBlend
-    )
+    ) + hitShakeDeg + frustrationShakeDeg
+
+    val activeExpression = when {
+        isHitReacting -> CharacterExpression.HIT_WINCE
+        isFrustrated -> CharacterExpression.FRUSTRATED
+        isCelebrating -> CharacterExpression.CELEBRATING
+        isAccelerated || inWifiZone -> CharacterExpression.EXCITED
+        character == FamilyCharacter.CARO -> CharacterExpression.DETERMINED
+        else -> CharacterExpression.NORMAL
+    }
 
     Box(
         modifier = modifier
@@ -463,8 +530,23 @@ fun AnimatedRunnerFigure(
                 val slideLeftElbow = Offset(leftShoulder.x - w * 0.12f, leftShoulder.y + h * 0.08f)
                 val slideLeftHand = Offset(leftShoulder.x - w * 0.20f, leftShoulder.y + h * 0.14f)
 
-                val leftElbow = lerpOffset(lerpOffset(runLeftElbow, jumpLeftElbow, jumpBlend), slideLeftElbow, slideBlend)
-                val leftHand = lerpOffset(lerpOffset(runLeftHand, jumpLeftHand, jumpBlend), slideLeftHand, slideBlend)
+                var leftElbow = lerpOffset(lerpOffset(runLeftElbow, jumpLeftElbow, jumpBlend), slideLeftElbow, slideBlend)
+                var leftHand = lerpOffset(lerpOffset(runLeftHand, jumpLeftHand, jumpBlend), slideLeftHand, slideBlend)
+
+                // Blend triumphant fist-pump, startled hit recoil, or frustrated shake onto left arm!
+                if (celebrateBlend > 0.02f) {
+                    leftElbow = lerpOffset(leftElbow, Offset(leftShoulder.x - w * 0.14f, leftShoulder.y - h * 0.06f), celebrateBlend)
+                    leftHand = lerpOffset(leftHand, Offset(leftShoulder.x - w * 0.17f, leftShoulder.y - h * 0.18f), celebrateBlend)
+                }
+                if (hitBlend > 0.02f) {
+                    leftElbow = lerpOffset(leftElbow, Offset(leftShoulder.x - w * 0.17f, leftShoulder.y + h * 0.02f), hitBlend)
+                    leftHand = lerpOffset(leftHand, Offset(leftShoulder.x - w * 0.24f, leftShoulder.y - h * 0.05f), hitBlend)
+                }
+                if (frustrationBlend > 0.02f) {
+                    val shakeY = sin(runPhase * 6f) * h * 0.035f
+                    leftElbow = lerpOffset(leftElbow, Offset(leftShoulder.x - w * 0.14f, leftShoulder.y - h * 0.04f), frustrationBlend)
+                    leftHand = lerpOffset(leftHand, Offset(leftShoulder.x - w * 0.18f, leftShoulder.y - h * 0.15f + shakeY), frustrationBlend)
+                }
 
                 val runRightElbow = Offset(
                     x = rightShoulder.x + w * (if (chasePerspective) 0.095f else 0.085f) + stride * w * 0.03f,
@@ -489,8 +571,18 @@ fun AnimatedRunnerFigure(
                 val slideRightElbow = Offset(rightShoulder.x + w * 0.12f, rightShoulder.y + h * 0.06f)
                 val slideRightHand = Offset(rightShoulder.x + w * 0.18f, rightShoulder.y + h * 0.09f)
 
-                val rightElbow = lerpOffset(lerpOffset(runRightElbow, jumpRightElbow, jumpBlend), slideRightElbow, slideBlend)
-                val rightHand = lerpOffset(lerpOffset(runRightHand, jumpRightHand, jumpBlend), slideRightHand, slideBlend)
+                var rightElbow = lerpOffset(lerpOffset(runRightElbow, jumpRightElbow, jumpBlend), slideRightElbow, slideBlend)
+                var rightHand = lerpOffset(lerpOffset(runRightHand, jumpRightHand, jumpBlend), slideRightHand, slideBlend)
+
+                if (celebrateBlend > 0.02f) {
+                    rightElbow = lerpOffset(rightElbow, Offset(rightShoulder.x + w * 0.14f, rightShoulder.y - h * 0.05f), celebrateBlend)
+                    rightHand = lerpOffset(rightHand, Offset(rightShoulder.x + w * 0.18f, rightShoulder.y - h * 0.17f), celebrateBlend)
+                }
+                if (frustrationBlend > 0.02f) {
+                    val shakeY = cos(runPhase * 6f) * h * 0.035f
+                    rightElbow = lerpOffset(rightElbow, Offset(rightShoulder.x + w * 0.14f, rightShoulder.y - h * 0.04f), frustrationBlend)
+                    rightHand = lerpOffset(rightHand, Offset(rightShoulder.x + w * 0.18f, rightShoulder.y - h * 0.15f + shakeY), frustrationBlend)
+                }
 
                 val upperArmLight = if (outfit.isSleeveless) outfit.skinLight else outfit.shirtLight
                 val upperArmDark = if (outfit.isSleeveless) outfit.skinDark else outfit.shirtDark
@@ -623,7 +715,8 @@ fun AnimatedRunnerFigure(
                     blinkProgress = blinkProgress,
                     skinLight = outfit.skinLight,
                     skinMid = outfit.skinMid,
-                    skinDark = outfit.skinDark
+                    skinDark = outfit.skinDark,
+                    expression = activeExpression
                 )
 
                 // J. Equipped Shop Head Accessory anchored cleanly to the 3D Head!
@@ -634,6 +727,58 @@ fun AnimatedRunnerFigure(
                         headRadius = headRadius,
                         runPhase = runPhase,
                         chasePerspective = chasePerspective
+                    )
+                }
+
+                // K. Comedic Animation Overlays (Hit Dizzy Stars / Escape Celebration Sparkles / Chaser Frustration Burst)
+                if (hitBlend > 0.05f) {
+                    for (starIdx in 0..2) {
+                        val angle = runPhase * 2.8f + starIdx * (2f * PI.toFloat() / 3f)
+                        val sx = headCenter.x + cos(angle) * headRadius * 1.18f
+                        val sy = headCenter.y - headRadius * 1.05f + sin(angle) * headRadius * 0.28f
+                        drawCircle(
+                            color = MangoGold.copy(alpha = 0.92f * hitBlend),
+                            radius = headRadius * 0.18f,
+                            center = Offset(sx, sy)
+                        )
+                        drawCircle(
+                            color = Color.White.copy(alpha = 0.90f * hitBlend),
+                            radius = headRadius * 0.08f,
+                            center = Offset(sx, sy)
+                        )
+                    }
+                }
+                if (celebrateBlend > 0.05f) {
+                    for (spIdx in 0..3) {
+                        val ang = runPhase * 2.2f + spIdx * (PI.toFloat() * 0.5f)
+                        val spX = headCenter.x + cos(ang) * headRadius * 1.38f
+                        val spY = headCenter.y - headRadius * 0.55f + sin(ang) * headRadius * 0.55f
+                        drawCircle(
+                            color = (if (spIdx % 2 == 0) EnergyHigh else MangoGold).copy(alpha = 0.88f * celebrateBlend),
+                            radius = headRadius * 0.16f,
+                            center = Offset(spX, spY)
+                        )
+                    }
+                }
+                if (frustrationBlend > 0.05f) {
+                    // Comic exclamation & anger puff sparks above frustrated chaser!
+                    val puffCenter = Offset(headCenter.x + headRadius * 0.96f, headCenter.y - headRadius * 0.92f)
+                    drawCircle(
+                        color = EnergyLow.copy(alpha = 0.88f * frustrationBlend),
+                        radius = headRadius * 0.24f,
+                        center = puffCenter
+                    )
+                    drawLine(
+                        color = Color.White.copy(alpha = 0.95f * frustrationBlend),
+                        start = Offset(puffCenter.x, puffCenter.y - headRadius * 0.12f),
+                        end = Offset(puffCenter.x, puffCenter.y + headRadius * 0.04f),
+                        strokeWidth = 2.2.dp.toPx(),
+                        cap = StrokeCap.Round
+                    )
+                    drawCircle(
+                        color = Color.White.copy(alpha = 0.95f * frustrationBlend),
+                        radius = headRadius * 0.045f,
+                        center = Offset(puffCenter.x, puffCenter.y + headRadius * 0.12f)
                     )
                 }
             }

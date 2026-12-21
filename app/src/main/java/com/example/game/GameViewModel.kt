@@ -41,6 +41,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     private var voiceBubbleJob: Job? = null
     private var nextEntityId = 1L
     private var nextToastId = 1L
+    private var nextChallengeId = 1L
+    private var nextNotificationId = 1L
     private var spawnAccumulator = 0f
     private var quoteTimer = 0f
     private var wifiSoundCooldown = 0f
@@ -51,6 +53,9 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     private var weatherShiftTimer = 18f
     private var lightningCooldown = 5.5f
     private var cooldownTapToastAtMs = 0L
+    private var chaserAbilityCooldownSec = 9.5f
+    private var bossPassiveDamageAcc = 0f
+    private var hasAppliedInitialSelection = false
 
     // Saved & live challenge tracking state
     private var currentDayKey = MissionCatalog.currentDayKey()
@@ -85,8 +90,37 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 claimedAchievementIds = records.claimedAchievementIds
                 val dailyList = buildDailyMissionUiList()
                 val achList = buildAchievementUiList()
+                val applySavedSelection = !hasAppliedInitialSelection
+                hasAppliedInitialSelection = true
                 _uiState.update { state ->
                     val nextActiveWeather = records.weatherPreference.forcedWeather ?: state.activeWeather
+                    val nextRunner = if (applySavedSelection && state.phase == GamePhase.LOBBY) {
+                        records.selectedRunner
+                    } else {
+                        state.selectedRunner
+                    }
+                    val nextChaser = if (applySavedSelection && state.phase == GamePhase.LOBBY) {
+                        records.selectedChaser
+                    } else {
+                        state.selectedChaser
+                    }
+                    val nextActiveChaser = if (applySavedSelection && state.phase == GamePhase.LOBBY) {
+                        records.selectedChaser
+                    } else {
+                        state.activeChaser
+                    }
+                    val nextRunMode = if (applySavedSelection && state.phase == GamePhase.LOBBY) {
+                        records.runMode
+                    } else {
+                        state.runMode
+                    }
+                    val nextStageSelection = if (applySavedSelection && state.phase == GamePhase.LOBBY) {
+                        ChaserType.entries.associateWith { ch ->
+                            (records.campaignProgressMap[ch]?.currentLevel ?: 1).coerceIn(1, 4)
+                        }
+                    } else {
+                        state.selectedCampaignStageByChaser
+                    }
                     state.copy(
                         bestScore = records.bestScore,
                         bestLevel = records.bestLevel,
@@ -102,7 +136,20 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                         activeWeather = nextActiveWeather,
                         soundEnabled = records.soundEnabled,
                         musicEnabled = records.musicEnabled,
-                        voicesEnabled = records.voicesEnabled
+                        voicesEnabled = records.voicesEnabled,
+                        selectedRunner = nextRunner,
+                        selectedChaser = nextChaser,
+                        activeChaser = nextActiveChaser,
+                        caroQuote = if (applySavedSelection && state.phase == GamePhase.LOBBY) {
+                            nextChaser.personalizedIntroQuote(nextRunner)
+                        } else {
+                            state.caroQuote
+                        },
+                        runMode = nextRunMode,
+                        selectedCampaignStageByChaser = nextStageSelection,
+                        campaignProgressMap = records.campaignProgressMap,
+                        vehicleUpgrades = records.vehicleUpgrades,
+                        unlockedVehicleSkinIds = records.unlockedVehicleSkinIds
                     )
                 }
             }
@@ -207,7 +254,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         runScore: Int,
         runLevel: Int,
         runPhones: Int,
-        coinsToBank: Int
+        coinsToBank: Int,
+        chaserForCampaign: ChaserType? = _uiState.value.activeChaser
     ) {
         val dPhones = unflushedPhones
         val dWifi = unflushedWifi
@@ -241,7 +289,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 deltaPowerUps = dPowerUps,
                 deltaHomeRecharges = dHome,
                 deltaChores = dChores,
-                deltaScore = dScore
+                deltaScore = dScore,
+                chaserForCampaignScore = chaserForCampaign
             )
         }
     }
@@ -288,43 +337,270 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun speakChaserReaction(
+        chaser: ChaserType,
+        event: VoiceReactionEvent,
+        customLine: String? = null,
+        forceImmediate: Boolean = false
+    ) {
+        val bubble = voiceEngine.triggerChaserReaction(
+            chaser = chaser,
+            event = event,
+            customLine = customLine,
+            forceImmediate = forceImmediate
+        ) ?: return
+
+        _uiState.update { it.copy(activeVoiceBubble = bubble) }
+        voiceBubbleJob?.cancel()
+        voiceBubbleJob = viewModelScope.launch {
+            delay((bubble.durationSec * 1000L).toLong())
+            _uiState.update { current ->
+                if (current.activeVoiceBubble?.id == bubble.id) {
+                    current.copy(activeVoiceBubble = null)
+                } else {
+                    current
+                }
+            }
+        }
+    }
+
     fun selectRunner(character: FamilyCharacter) {
         if (!character.isPlayableRunner) return
+        hasAppliedInitialSelection = true
         audioEngine.playSfx(SfxType.UI_CLICK)
-        _uiState.update { it.copy(selectedRunner = character) }
+        _uiState.update { state ->
+            state.copy(
+                selectedRunner = character,
+                caroQuote = state.selectedChaser.personalizedIntroQuote(character)
+            )
+        }
+        viewModelScope.launch {
+            preferences.setSelectedRunner(character)
+        }
         speakReaction(character, VoiceReactionEvent.RUNNER_SELECTED, forceImmediate = true)
+    }
+
+    fun selectChaser(chaser: ChaserType) {
+        hasAppliedInitialSelection = true
+        audioEngine.playSfx(SfxType.CHASER_APPEAR, pitchScale = 1.05f)
+        _uiState.update { state ->
+            state.copy(
+                selectedChaser = chaser,
+                activeChaser = chaser,
+                caroQuote = chaser.personalizedIntroQuote(state.selectedRunner)
+            )
+        }
+        viewModelScope.launch {
+            preferences.setSelectedChaser(chaser)
+        }
+        speakChaserReaction(
+            chaser = chaser,
+            event = VoiceReactionEvent.CHASER_APPEAR,
+            customLine = chaser.personalizedIntroQuote(_uiState.value.selectedRunner),
+            forceImmediate = true
+        )
+    }
+
+    fun selectRunMode(mode: GameRunMode) {
+        hasAppliedInitialSelection = true
+        audioEngine.playSfx(SfxType.UI_CLICK, pitchScale = 1.06f)
+        _uiState.update { it.copy(runMode = mode) }
+        viewModelScope.launch {
+            preferences.setSelectedRunMode(mode)
+        }
+    }
+
+    fun selectCampaignStage(chaser: ChaserType, stageNumber: Int) {
+        hasAppliedInitialSelection = true
+        val clamped = stageNumber.coerceIn(1, 4)
+        audioEngine.playSfx(SfxType.UI_CLICK, pitchScale = 1.12f)
+        _uiState.update { state ->
+            state.copy(
+                selectedChaser = chaser,
+                activeChaser = chaser,
+                runMode = GameRunMode.CAMPAIGN,
+                selectedCampaignStageByChaser = state.selectedCampaignStageByChaser + (chaser to clamped),
+                caroQuote = chaser.personalizedIntroQuote(state.selectedRunner)
+            )
+        }
+        viewModelScope.launch {
+            preferences.setSelectedChaser(chaser)
+            preferences.setSelectedRunMode(GameRunMode.CAMPAIGN)
+        }
+    }
+
+    fun startBossBattle(chaser: ChaserType = _uiState.value.selectedChaser) {
+        selectCampaignStage(chaser, 4)
+        startGame()
+    }
+
+    fun startNextCampaignStage() {
+        val current = _uiState.value
+        val chaser = current.selectedChaser
+        val completedStage = current.stageVictorySummary?.stage?.stageNumber
+            ?: current.selectedStageNumberFor(chaser)
+        val nextStage = if (completedStage < 4) completedStage + 1 else 4
+        selectCampaignStage(chaser, nextStage)
+        startGame()
     }
 
     fun switchRunnerMidRun(character: FamilyCharacter) {
         if (!character.isPlayableRunner) return
         val current = _uiState.value
         if (current.phase != GamePhase.RUNNING || current.selectedRunner == character) return
+        // Universal chaser mode: relaying to another family member preserves the chosen chaser & campaign!
         audioEngine.playSfx(SfxType.RUNNER_SWITCH)
         val updatedCooldowns = current.abilityCooldowns.toMutableMap()
         if (current.activeAbility != null && current.activeAbilityRemainingSec > 0f) {
             updatedCooldowns[current.activeAbility.owner] = current.activeAbility.cooldownSec
         }
+        val updatedVehicleCooldowns = current.vehicleCooldowns.toMutableMap()
+        val prevVehicle = current.activeVehicleState.vehicle
+        if (prevVehicle != null && current.activeVehicleState.isActiveOrTransitioning) {
+            val prevUpgrades = current.vehicleUpgradeFor(prevVehicle)
+            updatedVehicleCooldowns[prevVehicle] = prevUpgrades.effectiveCooldownSec * 0.65f
+        }
+        val relayToast = FloatingToast(
+            id = nextToastId++,
+            text = "¡Relevo: ${character.displayName}!",
+            lane = current.playerLane,
+            y = 0.70f,
+            color = character.accentColor
+        )
         _uiState.update { state ->
             state.copy(
                 selectedRunner = character,
                 activeAbility = null,
                 activeAbilityRemainingSec = 0f,
                 abilityCooldowns = updatedCooldowns,
-                toasts = state.toasts + FloatingToast(
-                    id = nextToastId++,
-                    text = "¡Relevo: ${character.displayName}!",
-                    lane = state.playerLane,
-                    y = 0.70f,
-                    color = character.accentColor
-                )
+                activeVehicleState = ActiveVehicleRuntimeState(),
+                vehicleCooldowns = updatedVehicleCooldowns,
+                toasts = state.toasts + relayToast
             )
         }
         speakReaction(character, VoiceReactionEvent.RELAY_SWITCH, forceImmediate = true)
     }
 
+    /**
+     * Activates the current runner's exclusive Escape Vehicle when ready, or performs a safe
+     * manual dismount once the anti-accidental-double-tap grace period (0.65s) has elapsed.
+     */
+    fun activateOrDismountVehicle() {
+        val state = _uiState.value
+        if (state.phase != GamePhase.RUNNING) return
+
+        val currentVehState = state.activeVehicleState
+        if (currentVehState.isActiveOrTransitioning) {
+            // Safe manual dismount only after mounting finishes and 0.65s riding grace elapses
+            if (currentVehState.canManualDismount) {
+                val activeVehicle = currentVehState.vehicle ?: return
+                audioEngine.playSfx(SfxType.VEHICLE_DISMOUNT)
+                _uiState.update { current ->
+                    current.copy(
+                        activeVehicleState = current.activeVehicleState.copy(
+                            phase = VehicleRidePhase.DISMOUNTING,
+                            transitionProgress = 1f
+                        ),
+                        toasts = current.toasts + FloatingToast(
+                            id = nextToastId++,
+                            text = "${activeVehicle.emoji} Bajando de ${activeVehicle.shortLabel}",
+                            lane = current.playerLane,
+                            y = 0.60f,
+                            color = activeVehicle.accentColor
+                        )
+                    )
+                }
+            }
+            return
+        }
+
+        val vehicle = state.selectedVehicle ?: return
+        if (!state.isSelectedVehicleReady) {
+            val nowMs = System.currentTimeMillis()
+            if (nowMs - cooldownTapToastAtMs >= 950L) {
+                cooldownTapToastAtMs = nowMs
+                val remain = ceil(state.selectedVehicleCooldownSec).toInt().coerceAtLeast(1)
+                audioEngine.playSfx(SfxType.UI_CLICK, pitchScale = 0.78f)
+                _uiState.update { current ->
+                    current.copy(
+                        toasts = current.toasts + FloatingToast(
+                            id = nextToastId++,
+                            text = "${vehicle.emoji} Recargando vehículo: ${remain}s",
+                            lane = current.playerLane,
+                            y = 0.60f,
+                            color = MangoGold
+                        )
+                    )
+                }
+            }
+            return
+        }
+
+        val upgrades = state.vehicleUpgradeFor(vehicle)
+        val maxDuration = upgrades.effectiveDurationSec
+        val armorHits = upgrades.effectiveArmorHits
+        val startSfx = when (vehicle) {
+            EscapeVehicleType.ELECTRIC_SCOOTER -> SfxType.VEHICLE_SCOOTER_START
+            EscapeVehicleType.BICYCLE -> SfxType.VEHICLE_BIKE_START
+            EscapeVehicleType.COMPACT_CAR -> SfxType.VEHICLE_CAR_START
+        }
+        audioEngine.playSfx(startSfx)
+
+        val mountToast = when (vehicle) {
+            EscapeVehicleType.ELECTRIC_SCOOTER -> "🛴 ¡MONOPATÍN ELÉCTRICO ACTIVO!"
+            EscapeVehicleType.BICYCLE -> "🚲 ¡BICICLETA URBANA EN MARCHA!"
+            EscapeVehicleType.COMPACT_CAR -> "🚗 ¡AUTO COMPACTO (${armorHits}🛡️)!"
+        }
+
+        _uiState.update { current ->
+            current.copy(
+                activeVehicleState = ActiveVehicleRuntimeState(
+                    vehicle = vehicle,
+                    phase = VehicleRidePhase.MOUNTING,
+                    transitionProgress = 0.08f,
+                    energyPercent = 100f,
+                    remainingSec = maxDuration,
+                    maxDurationSec = maxDuration,
+                    armorHitsRemaining = armorHits,
+                    armorHitsMax = armorHits,
+                    elapsedRidingSec = 0f
+                ),
+                caroDistance = (current.caroDistance + 7f).coerceAtMost(100f),
+                chaserSurgeSec = maxOf(current.chaserSurgeSec, 1.5f),
+                playerCelebrateSec = maxOf(current.playerCelebrateSec, 0.70f),
+                toasts = current.toasts + FloatingToast(
+                    id = nextToastId++,
+                    text = mountToast,
+                    lane = current.playerLane,
+                    y = 0.58f,
+                    color = upgrades.resolvedPrimaryColor
+                ),
+                particles = (current.particles + ParticleEmitter.emitSpeedBoostPickup(current.playerVisualLane, 0.72f))
+                    .takeLast(96)
+            )
+        }
+        speakReaction(vehicle.owner, VoiceReactionEvent.POWERUP_TURBO, forceImmediate = true)
+    }
+
     fun activateCharacterAbility() {
         val state = _uiState.value
-        if (state.phase != GamePhase.RUNNING || !state.isSelectedAbilityReady) return
+        if (state.phase != GamePhase.RUNNING) return
+        if (state.isRunnerAbilityBlockedByCaro) {
+            audioEngine.playSfx(SfxType.QUIZ_WRONG, pitchScale = 1.15f)
+            _uiState.update { current ->
+                current.copy(
+                    toasts = current.toasts + FloatingToast(
+                        id = nextToastId++,
+                        text = "🔒 ¡Control Parental bloquea tu poder!",
+                        lane = current.playerLane,
+                        y = 0.62f,
+                        color = ChaserType.CARO.accentColor
+                    )
+                )
+            }
+            return
+        }
+        if (!state.isSelectedAbilityReady) return
         val ability = state.selectedAbility ?: return
 
         val sfx = when (ability) {
@@ -356,6 +632,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 activeAbilityRemainingSec = ability.durationSec,
                 energy = (current.energy + bonusEnergy).coerceAtMost(100f),
                 caroDistance = (current.caroDistance + bonusDistance).coerceAtMost(100f),
+                chaserFrustratedSec = 1.45f,
+                playerCelebrateSec = 0.90f,
                 caroDrainingEnergy = if (ability == CharacterAbility.STEALTH_MODE || ability == CharacterAbility.COFFEE_BOOST) {
                     false
                 } else {
@@ -373,6 +651,413 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         speakReaction(ability.owner, VoiceReactionEvent.ABILITY_ACTIVATED, forceImmediate = true)
+    }
+
+    /**
+     * Resolves a player's tap on an active chaser/boss Quick Challenge card.
+     */
+    fun answerQuickChallenge(optionIndex: Int) {
+        val state = _uiState.value
+        val challenge = state.activeQuickChallenge ?: return
+        if (state.phase != GamePhase.RUNNING) return
+
+        val isCorrect = optionIndex == challenge.correctIndex
+        val chaser = state.activeChaser
+        val toasts = state.toasts.toMutableList()
+        var score = state.score
+        var runCoins = state.runCoinsEarned
+        var energy = state.energy
+        var caroDistance = state.caroDistance
+        var solvedCount = state.stageChallengesSolved
+        var blockedSec = state.runnerAbilityBlockedSec
+        var notifications = state.caroNotifications
+        var mistakeStreak = state.caroMistakeStreak
+        var surgeSec = state.chaserSurgeSec
+        var frustratedSec = state.chaserFrustratedSec
+        var celebrateSec = state.playerCelebrateSec
+        var bossState = state.bossState
+
+        if (isCorrect) {
+            solvedCount += 1
+            score += if (challenge.isBossPhase) 65 else 45
+            runCoins += if (challenge.isBossPhase) 14 else 10
+            energy = (energy + 15f).coerceAtMost(100f)
+            caroDistance = (caroDistance + 16f).coerceAtMost(100f)
+            frustratedSec = 1.6f
+            celebrateSec = 1.0f
+            mistakeStreak = 0
+            if (chaser == ChaserType.CARO) {
+                blockedSec = 0f
+                notifications = emptyList()
+            }
+            audioEngine.playSfx(if (challenge.isBossPhase) SfxType.BOSS_HIT else SfxType.QUIZ_CORRECT)
+            toasts += FloatingToast(
+                id = nextToastId++,
+                text = when (challenge.kind) {
+                    QuickChallengeKind.NUTRITION_CHOICE -> "🍏 ¡Elección Saludable! +45"
+                    QuickChallengeKind.SCHOOL_QUIZ -> "⭐ ¡Cálculo Correcto! +45"
+                    QuickChallengeKind.FOCUS_ALERT -> "🎯 ¡Enfoque Total! +45"
+                },
+                lane = state.playerLane,
+                y = 0.56f,
+                color = EnergyHigh
+            )
+            if (bossState.phase == BossBattlePhase.ACTIVE) {
+                val nextHp = (bossState.resistanceCurrent - 26).coerceAtLeast(0)
+                bossState = bossState.copy(
+                    resistanceCurrent = nextHp,
+                    hitFlashSec = 0.75f,
+                    currentWavePhase = bossPhaseForHp(nextHp, bossState.resistanceMax)
+                )
+            }
+            speakReaction(state.selectedRunner, VoiceReactionEvent.CHALLENGE_SUCCESS, forceImmediate = true)
+        } else {
+            caroDistance = (caroDistance - 12f).coerceAtLeast(8f)
+            energy = (energy - 8f).coerceAtLeast(10f)
+            surgeSec = maxOf(surgeSec, 2.3f)
+            if (chaser == ChaserType.CARO) {
+                mistakeStreak += 1
+                notifications = (notifications + createCaroNotification()).takeLast(2)
+            }
+            audioEngine.playSfx(SfxType.QUIZ_WRONG)
+            toasts += FloatingToast(
+                id = nextToastId++,
+                text = "❌ ¡${chaser.shortName} acelera!",
+                lane = state.playerLane,
+                y = 0.56f,
+                color = EnergyLow
+            )
+        }
+
+        _uiState.update { current ->
+            current.copy(
+                score = score,
+                runCoinsEarned = runCoins,
+                energy = energy,
+                caroDistance = caroDistance,
+                stageChallengesSolved = solvedCount,
+                runnerAbilityBlockedSec = blockedSec,
+                caroNotifications = notifications,
+                caroMistakeStreak = mistakeStreak,
+                chaserSurgeSec = surgeSec,
+                chaserFrustratedSec = frustratedSec,
+                playerCelebrateSec = celebrateSec,
+                activeQuickChallenge = null,
+                bossState = bossState,
+                toasts = toasts
+            )
+        }
+
+        val updated = _uiState.value
+        if (updated.bossState.phase == BossBattlePhase.ACTIVE && updated.bossState.resistanceCurrent <= 0) {
+            finishCampaignStageVictory(updated)
+        } else {
+            checkStandardCampaignStageCompletion(updated)
+        }
+    }
+
+    /**
+     * Activates the active chaser's exclusive special ability (Régimen Estricto, Tarea Urgente, or Control Parental).
+     * Called automatically by the game loop and also accessible for deterministic verification.
+     */
+    internal fun triggerChaserSpecialAbilityNow() {
+        val state = _uiState.value
+        if (state.phase != GamePhase.RUNNING) return
+        val chaser = state.activeChaser
+        val ability = chaser.specialAbility
+        val isBoss = state.bossState.phase == BossBattlePhase.ACTIVE
+        val difficultyTier = state.activeCampaignStage?.stageNumber ?: state.level.coerceIn(1, 4)
+
+        audioEngine.playSfx(SfxType.CHASER_ABILITY)
+        val entities = state.entities.toMutableList()
+        spawnChaserAbilitySequence(entities, chaser, isBoss)
+
+        val newChallenge = if (state.activeQuickChallenge == null) {
+            CampaignCatalog.createQuickChallenge(
+                id = nextChallengeId++,
+                chaser = chaser,
+                difficultyTier = difficultyTier,
+                isBossPhase = isBoss
+            )
+        } else {
+            state.activeQuickChallenge
+        }
+
+        var nextBlockedSec = state.runnerAbilityBlockedSec
+        val nextNotifications = state.caroNotifications.toMutableList()
+        if (chaser == ChaserType.CARO) {
+            nextBlockedSec = maxOf(nextBlockedSec, if (isBoss) 5.5f else 4.2f)
+            nextNotifications += createCaroNotification()
+            audioEngine.playSfx(SfxType.CARO_NOTIFICATION)
+        }
+
+        val toasts = state.toasts + FloatingToast(
+            id = nextToastId++,
+            text = "${ability.emoji} ¡${ability.title}!",
+            lane = state.playerLane,
+            y = 0.54f,
+            color = ability.accentColor
+        )
+
+        chaserAbilityCooldownSec = if (isBoss) 11.0f else ability.cooldownSec
+        bannerTimer = 2.6f
+
+        _uiState.update { current ->
+            current.copy(
+                activeChaserAbility = ability,
+                chaserAbilityRemainingSec = ability.durationSec,
+                chaserSurgeSec = maxOf(current.chaserSurgeSec, 2.4f),
+                runnerAbilityBlockedSec = nextBlockedSec,
+                caroNotifications = nextNotifications.takeLast(2),
+                activeQuickChallenge = newChallenge,
+                levelBannerText = ability.hudBannerText,
+                entities = entities,
+                toasts = toasts
+            )
+        }
+        speakChaserReaction(chaser, VoiceReactionEvent.CHASER_ABILITY, forceImmediate = true)
+    }
+
+    internal fun cleanupForTest() {
+        loopJob?.cancel()
+        voiceBubbleJob?.cancel()
+        onCleared()
+    }
+
+    internal fun advanceBossIntroToActiveForTest() {
+        val state = _uiState.value
+        if (state.bossState.phase == BossBattlePhase.INTRO) {
+            _uiState.update {
+                it.copy(bossState = it.bossState.copy(phase = BossBattlePhase.ACTIVE, introTimerSec = 0f))
+            }
+        }
+    }
+
+    internal fun applyBossDamageForProgress(damage: Int) {
+        val state = _uiState.value
+        if (state.phase != GamePhase.RUNNING || state.bossState.phase != BossBattlePhase.ACTIVE) return
+        val nextHp = (state.bossState.resistanceCurrent - damage.coerceAtLeast(0)).coerceAtLeast(0)
+        val nextBoss = state.bossState.copy(
+            resistanceCurrent = nextHp,
+            hitFlashSec = 0.55f,
+            currentWavePhase = bossPhaseForHp(nextHp, state.bossState.resistanceMax)
+        )
+        _uiState.update { it.copy(bossState = nextBoss) }
+        if (nextHp <= 0) {
+            finishCampaignStageVictory(_uiState.value)
+        }
+    }
+
+    internal fun stepSimulationForTest(dt: Float) {
+        if (_uiState.value.phase == GamePhase.RUNNING) {
+            tickCityRun(dt)
+        }
+    }
+
+    internal fun injectEntitiesForTest(entities: List<RoadEntity>, clearInvulnerability: Boolean = true) {
+        _uiState.update {
+            it.copy(
+                entities = entities,
+                invulnerableSec = if (clearInvulnerability) 0f else it.invulnerableSec
+            )
+        }
+    }
+
+    internal fun grantCoinsForTest(amount: Int) {
+        _uiState.update { it.copy(coins = it.coins + amount) }
+    }
+
+    internal fun keepRunnerHealthyForTest() {
+        _uiState.update { it.copy(energy = 100f, caroDistance = 85f, activeQuickChallenge = null) }
+    }
+
+    private fun bossPhaseForHp(current: Int, max: Int): Int {
+        if (max <= 0) return 3
+        val frac = current.toFloat() / max.toFloat()
+        return when {
+            frac > 0.66f -> 1
+            frac > 0.33f -> 2
+            else -> 3
+        }
+    }
+
+    private fun createCaroNotification(): InGameNotificationPopup {
+        val id = nextNotificationId++
+        val (title, body, emoji) = CampaignCatalog.caroNotificationTemplate(id.toInt())
+        return InGameNotificationPopup(
+            id = id,
+            title = title,
+            body = body,
+            emoji = emoji,
+            remainingSec = 4.8f,
+            accentColor = ChaserType.CARO.accentColor
+        )
+    }
+
+    private fun spawnChaserAbilitySequence(
+        entities: MutableList<RoadEntity>,
+        chaser: ChaserType,
+        isBoss: Boolean
+    ) {
+        val lowSpecs = chaser.lowObstacles
+        val highSpecs = chaser.highObstacles
+        // Spawn a distinct, readable 3-step thematic sequence along the lanes with guaranteed navigable path
+        val laneOrder = listOf(0, 1, 2).shuffled()
+        val firstLow = lowSpecs.random()
+        val secondHigh = highSpecs.random()
+        entities += RoadEntity(
+            id = nextEntityId++,
+            type = EntityType.CHORE_OBSTACLE,
+            lane = laneOrder[0],
+            y = 0.02f,
+            height = 0.09f,
+            label = firstLow.label,
+            isHighObstacle = false,
+            obstacleTheme = firstLow.theme,
+            obstacleEmoji = firstLow.emoji,
+            chaserSurgeMeters = firstLow.chaserSurgeMeters
+        )
+        entities += RoadEntity(
+            id = nextEntityId++,
+            type = EntityType.CHORE_OBSTACLE,
+            lane = laneOrder[1],
+            y = 0.14f,
+            height = 0.09f,
+            label = secondHigh.label,
+            isHighObstacle = true,
+            obstacleTheme = secondHigh.theme,
+            obstacleEmoji = secondHigh.emoji,
+            chaserSurgeMeters = secondHigh.chaserSurgeMeters
+        )
+        if (chaser == ChaserType.LA_NUTRIOLOGA) {
+            entities += RoadEntity(
+                id = nextEntityId++,
+                type = EntityType.HYDRATION_PICKUP,
+                lane = laneOrder[2],
+                y = 0.08f,
+                height = 0.09f,
+                label = if (isBoss) "Súper Hidratación" else "Agua Fresca",
+                obstacleTheme = ObstacleTheme.NUTRITION_FITNESS,
+                obstacleEmoji = "💧"
+            )
+        } else if (isBoss) {
+            val thirdSpec = lowSpecs.random()
+            entities += RoadEntity(
+                id = nextEntityId++,
+                type = EntityType.CHORE_OBSTACLE,
+                lane = laneOrder[2],
+                y = 0.22f,
+                height = 0.09f,
+                label = thirdSpec.label,
+                isHighObstacle = false,
+                obstacleTheme = thirdSpec.theme,
+                obstacleEmoji = thirdSpec.emoji,
+                chaserSurgeMeters = thirdSpec.chaserSurgeMeters
+            )
+        }
+    }
+
+    private fun checkStandardCampaignStageCompletion(state: GameUiState): Boolean {
+        val stage = state.activeCampaignStage ?: return false
+        if (stage.isBossStage || state.phase != GamePhase.RUNNING) return false
+        val metScore = state.score >= stage.targetScore
+        val metDodges = state.stageDodgesDone >= stage.targetDodges
+        val metChallenges = state.stageChallengesSolved >= stage.targetChallenges
+        if (metScore && metDodges && metChallenges) {
+            finishCampaignStageVictory(state)
+            return true
+        }
+        return false
+    }
+
+    private fun finishCampaignStageVictory(state: GameUiState) {
+        val stage = state.activeCampaignStage ?: return
+        loopJob?.cancel()
+        val chaser = state.activeChaser
+        val isBoss = stage.isBossStage && stage.bossSpec != null
+        val boss = stage.bossSpec
+        val stageRewardCoins = stage.rewardCoins
+        val totalBankCoins = state.runCoinsEarned + stageRewardCoins
+        val prevProgress = state.campaignProgressFor(chaser)
+        val isNewCampaignRecord = state.score > prevProgress.bestScore
+        val badgeId = boss?.rewardBadgeId
+        val badgeLabel = boss?.rewardBadgeLabel
+
+        val updatedProgress = prevProgress.copy(
+            highestStageCleared = maxOf(prevProgress.highestStageCleared, stage.stageNumber).coerceIn(0, 4),
+            missionsCompleted = prevProgress.missionsCompleted + 1,
+            bossDefeats = prevProgress.bossDefeats + if (isBoss) 1 else 0,
+            bestScore = maxOf(prevProgress.bestScore, state.score),
+            totalCoinsEarned = prevProgress.totalCoinsEarned + totalBankCoins,
+            unlockedRewards = if (badgeId != null) prevProgress.unlockedRewards + badgeId else prevProgress.unlockedRewards
+        )
+
+        audioEngine.playSfx(if (isBoss) SfxType.BOSS_VICTORY else SfxType.LEVEL_UP, pitchScale = 1.08f)
+
+        flushRunProgressToDisk(
+            runScore = state.score,
+            runLevel = state.level,
+            runPhones = state.phonesCollected,
+            coinsToBank = totalBankCoins,
+            chaserForCampaign = chaser
+        )
+        viewModelScope.launch {
+            preferences.saveCampaignStageCompletion(
+                chaser = chaser,
+                stageNumber = stage.stageNumber,
+                runScore = state.score,
+                totalCoinsEarned = totalBankCoins,
+                isBossDefeat = isBoss,
+                rewardBadgeId = badgeId
+            )
+        }
+
+        val summary = StageVictorySummary(
+            chaser = chaser,
+            stage = stage,
+            runner = state.selectedRunner,
+            score = state.score,
+            phonesCollected = state.phonesCollected,
+            dodgesCompleted = state.stageDodgesDone,
+            challengesSolved = state.stageChallengesSolved,
+            baseRunCoins = state.runCoinsEarned,
+            stageRewardCoins = stageRewardCoins,
+            unlockedBadgeLabel = badgeLabel,
+            isBossVictory = isBoss,
+            isNewCampaignRecord = isNewCampaignRecord
+        )
+
+        val nextSelectedStage = (stage.stageNumber + 1).coerceIn(1, 4)
+
+        _uiState.update { current ->
+            current.copy(
+                phase = GamePhase.STAGE_VICTORY,
+                coins = current.coins + totalBankCoins,
+                runCoinsEarned = 0,
+                bestScore = maxOf(current.bestScore, state.score),
+                bestLevel = maxOf(current.bestLevel, state.level),
+                bestPhones = maxOf(current.bestPhones, state.phonesCollected),
+                campaignProgressMap = current.campaignProgressMap + (chaser to updatedProgress),
+                selectedCampaignStageByChaser = current.selectedCampaignStageByChaser + (chaser to nextSelectedStage),
+                bossState = current.bossState.copy(phase = BossBattlePhase.VICTORY, resistanceCurrent = 0),
+                activeQuickChallenge = null,
+                activeChaserAbility = null,
+                chaserAbilityRemainingSec = 0f,
+                runnerAbilityBlockedSec = 0f,
+                caroNotifications = emptyList(),
+                activeVehicleState = ActiveVehicleRuntimeState(),
+                stageVictorySummary = summary,
+                dailyMissions = buildDailyMissionUiList(),
+                achievements = buildAchievementUiList()
+            )
+        }
+        speakChaserReaction(
+            chaser = chaser,
+            event = VoiceReactionEvent.BOSS_VICTORY,
+            customLine = boss?.victoryLine,
+            forceImmediate = true
+        )
+        syncMusicMood()
     }
 
     fun toggleSound() {
@@ -450,10 +1135,10 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     private fun syncMusicMood() {
         val state = _uiState.value
         val mood = when (state.phase) {
-            GamePhase.RUNNING -> MusicMood.CITY_CHASE
+            GamePhase.RUNNING -> if (state.bossState.isActiveOrIntro) MusicMood.BOSS_BATTLE else MusicMood.CITY_CHASE
             GamePhase.GROUNDED_CHORE -> MusicMood.GROUNDED_CHORE
             GamePhase.GAME_OVER -> MusicMood.GAME_OVER
-            GamePhase.LOBBY, GamePhase.SHOP, GamePhase.MISSIONS, GamePhase.HOME_RECHARGE, GamePhase.PAUSED -> MusicMood.LOBBY_HOME
+            GamePhase.LOBBY, GamePhase.SHOP, GamePhase.MISSIONS, GamePhase.HOME_RECHARGE, GamePhase.PAUSED, GamePhase.STAGE_VICTORY -> MusicMood.LOBBY_HOME
         }
         audioEngine.updateMusicState(
             newMood = mood,
@@ -615,15 +1300,64 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun upgradeVehicleStat(vehicle: EscapeVehicleType, stat: VehicleUpgradeStat) {
+        val state = _uiState.value
+        val currentUpgrade = state.vehicleUpgradeFor(vehicle)
+        val currentLevel = currentUpgrade.levelFor(stat)
+        val cost = stat.costForNextLevel(currentLevel)
+        if (cost == null || state.coins < cost) {
+            audioEngine.playSfx(SfxType.OBSTACLE_HIT, pitchScale = 1.22f)
+            return
+        }
+        audioEngine.playSfx(SfxType.VEHICLE_UPGRADE)
+        val updated = currentUpgrade.withIncremented(stat)
+        _uiState.update { current ->
+            current.copy(
+                coins = (current.coins - cost).coerceAtLeast(0),
+                vehicleUpgrades = current.vehicleUpgrades + (vehicle to updated)
+            )
+        }
+        viewModelScope.launch {
+            preferences.upgradeVehicleStat(vehicle, stat)
+        }
+    }
+
+    fun unlockOrEquipVehicleSkin(vehicle: EscapeVehicleType, skin: VehicleSkinStyle) {
+        val state = _uiState.value
+        val alreadyUnlocked = skin.id in state.unlockedVehicleSkinIds
+        if (!alreadyUnlocked && state.coins < skin.price) {
+            audioEngine.playSfx(SfxType.OBSTACLE_HIT, pitchScale = 1.25f)
+            return
+        }
+        if (alreadyUnlocked) {
+            audioEngine.playSfx(SfxType.UI_CLICK, pitchScale = 1.15f)
+        } else {
+            audioEngine.playSfx(SfxType.VEHICLE_UPGRADE)
+        }
+        val nextCoins = if (alreadyUnlocked) state.coins else (state.coins - skin.price).coerceAtLeast(0)
+        val currentUpgrade = state.vehicleUpgradeFor(vehicle)
+        _uiState.update { current ->
+            current.copy(
+                coins = nextCoins,
+                unlockedVehicleSkinIds = current.unlockedVehicleSkinIds + skin.id,
+                vehicleUpgrades = current.vehicleUpgrades + (vehicle to currentUpgrade.copy(equippedSkin = skin))
+            )
+        }
+        viewModelScope.launch {
+            preferences.unlockOrEquipVehicleSkin(vehicle, skin)
+        }
+    }
+
     fun startGame() {
         spawnAccumulator = 0.25f
         quoteTimer = 0f
         wifiSoundCooldown = 0f
         caroVoiceTauntCooldown = 4.2f
-        bannerTimer = 2.2f
+        bannerTimer = 2.4f
         distanceScoreAccumulator = 0f
         weatherShiftTimer = 17f
         lightningCooldown = 4.8f
+        bossPassiveDamageAcc = 0f
 
         unflushedPhones = 0
         unflushedWifi = 0
@@ -639,29 +1373,83 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 buildAchievementUiList().filter { it.isCompleted }.map { it.id }
             ).toMutableSet()
 
-        audioEngine.playSfx(SfxType.RUNNER_SWITCH)
+        val currentState = _uiState.value
+        val runner = currentState.selectedRunner
+        val activeChaser = currentState.selectedChaser
+        val runMode = currentState.runMode
+        val activeStage: CampaignStageSpec? = if (runMode == GameRunMode.CAMPAIGN) {
+            CampaignCatalog.stageFor(activeChaser, currentState.selectedStageNumberFor(activeChaser))
+        } else {
+            null
+        }
+        val bossSpec = activeStage?.bossSpec
+        val isBossStart = activeStage?.isBossStage == true && bossSpec != null
+        val initialBossState = if (isBossStart && bossSpec != null) {
+            BossBattleState(
+                phase = BossBattlePhase.INTRO,
+                spec = bossSpec,
+                introTimerSec = 2.6f,
+                resistanceCurrent = bossSpec.maxResistance,
+                resistanceMax = bossSpec.maxResistance,
+                currentWavePhase = 1,
+                bossAttackCooldownSec = 3.2f
+            )
+        } else {
+            BossBattleState()
+        }
 
-        val runner = _uiState.value.selectedRunner
-        val weatherPref = _uiState.value.weatherPreference
+        chaserAbilityCooldownSec = when {
+            isBossStart -> 4.5f
+            activeStage != null && activeStage.stageNumber >= 2 -> 7.0f
+            else -> 11.5f
+        }
+
+        audioEngine.playSfx(if (isBossStart) SfxType.BOSS_INTRO else SfxType.CHASER_APPEAR)
+
+        val weatherPref = currentState.weatherPreference
         val initialWeather = weatherPref.forcedWeather ?: WeatherCondition.SUNNY_DAY
-        val level1 = LevelCatalog.forLevel(1)
+        val startLevel = activeStage?.stageNumber ?: 1
+        val levelTheme = LevelCatalog.forLevel(startLevel)
+        val bannerText = when {
+            isBossStart && bossSpec != null -> "${bossSpec.emoji} JEFE FINAL: ${bossSpec.title}"
+            activeStage != null -> "${activeChaser.campaign.emoji} Nv.${activeStage.stageNumber}: ${activeStage.title}"
+            else -> "¡Nivel 1: ${levelTheme.name}!"
+        }
 
         _uiState.update { state ->
             state.copy(
                 phase = GamePhase.RUNNING,
                 selectedRunner = runner,
+                activeChaser = activeChaser,
+                activeCampaignStage = activeStage,
+                stageDodgesDone = 0,
+                stageChallengesSolved = 0,
+                activeChaserAbility = null,
+                chaserAbilityRemainingSec = 0f,
+                runnerAbilityBlockedSec = 0f,
+                caroNotifications = emptyList(),
+                caroMistakeStreak = 0,
+                activeQuickChallenge = null,
+                bossState = initialBossState,
+                stageVictorySummary = null,
+                chaserEntranceProgress = 0f,
+                chaserFrustratedSec = 0f,
+                chaserSurgeSec = 0f,
+                playerHitReactionSec = 0f,
+                playerCelebrateSec = 0f,
+                playerDodgeSec = 0f,
                 score = 0,
                 phonesCollected = 0,
                 wifiZonesUsed = 0,
-                level = 1,
-                levelName = level1.name,
-                levelBannerText = "¡Nivel 1: ${level1.name}!",
+                level = startLevel,
+                levelName = activeStage?.title ?: levelTheme.name,
+                levelBannerText = bannerText,
                 lives = 3,
                 energy = 100f,
                 caroDistance = 74f,
                 caroLane = 1,
                 caroVisualLane = 1f,
-                caroQuote = LevelCatalog.caroChasingQuotes.first(),
+                caroQuote = bossSpec?.introLine ?: activeChaser.chaseQuotes.first(),
                 playerLane = 1,
                 playerVisualLane = 1f,
                 playerLaneTilt = 0f,
@@ -674,12 +1462,14 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 inWifiZone = false,
                 inDeadZone = false,
                 caroDrainingEnergy = false,
-                invulnerableSec = 1.2f,
+                invulnerableSec = 1.4f,
                 speedBoostSec = 0f,
                 shieldSec = 0f,
                 activeAbility = null,
                 activeAbilityRemainingSec = 0f,
                 abilityCooldowns = FamilyCharacter.playableRunners.associateWith { 0f },
+                activeVehicleState = ActiveVehicleRuntimeState(),
+                vehicleCooldowns = EscapeVehicleType.entries.associateWith { 0f },
                 scrollOffset = 0f,
                 entities = buildInitialEntities(),
                 toasts = emptyList(),
@@ -699,7 +1489,11 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         syncMusicMood()
-        speakReaction(runner, VoiceReactionEvent.RUN_START, forceImmediate = true)
+        if (isBossStart && bossSpec != null) {
+            speakChaserReaction(activeChaser, VoiceReactionEvent.BOSS_INTRO, customLine = bossSpec.introLine, forceImmediate = true)
+        } else {
+            speakChaserReaction(activeChaser, VoiceReactionEvent.CHASER_APPEAR, customLine = activeChaser.personalizedIntroQuote(runner), forceImmediate = true)
+        }
         startLoop()
     }
 
@@ -789,6 +1583,10 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     fun onPlayfieldTap() {
         val state = _uiState.value
         if (state.phase != GamePhase.RUNNING) return
+        if (state.isRunnerAbilityBlockedByCaro) {
+            activateCharacterAbility()
+            return
+        }
         if (state.isSelectedAbilityReady) {
             activateCharacterAbility()
         } else if (!state.isSelectedAbilityActive) {
@@ -865,6 +1663,11 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         val state = _uiState.value
         if (state.phase != GamePhase.RUNNING || state.homeVisitsAvailable <= 0) return
         audioEngine.playSfx(SfxType.HOME_ENTER)
+        val updatedVehicleCooldowns = state.vehicleCooldowns.toMutableMap()
+        val activeV = state.activeVehicleState.vehicle
+        if (activeV != null && state.activeVehicleState.isActiveOrTransitioning) {
+            updatedVehicleCooldowns[activeV] = state.vehicleUpgradeFor(activeV).effectiveCooldownSec * 0.55f
+        }
         _uiState.update {
             it.copy(
                 phase = GamePhase.HOME_RECHARGE,
@@ -872,7 +1675,9 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 homeRechargeMode = HomeRechargeMode.NONE,
                 homeCaroSuspicion = 0f,
                 homeEnergyGained = 0f,
-                homeBustedByCaro = false
+                homeBustedByCaro = false,
+                activeVehicleState = ActiveVehicleRuntimeState(),
+                vehicleCooldowns = updatedVehicleCooldowns
             )
         }
         syncMusicMood()
@@ -925,7 +1730,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         val toasts = state.toasts.toMutableList()
         toasts += FloatingToast(
             id = nextToastId++,
-            text = if (state.homeBustedByCaro) "¡A correr que viene Caro!" else "¡Recargado en Casa! ⚡",
+            text = if (state.homeBustedByCaro) "¡A correr que viene ${state.activeChaser.shortName}!" else "¡Recargado en Casa! ⚡",
             lane = state.playerLane,
             y = 0.7f,
             color = if (state.homeBustedByCaro) MangoGold else EnergyHigh
@@ -1006,6 +1811,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 shieldSec = 0f,
                 activeAbility = null,
                 activeAbilityRemainingSec = 0f,
+                activeVehicleState = ActiveVehicleRuntimeState(),
                 playerJumpHeight = 0f,
                 playerJumpVelocity = 0f,
                 playerSlideSec = 0f,
@@ -1069,7 +1875,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
 
         if (busted) {
             audioEngine.playSfx(SfxType.HOME_BUSTED)
-            speakReaction(FamilyCharacter.CARO, VoiceReactionEvent.HOME_BUSTED_BY_CARO, forceImmediate = true)
+            speakChaserReaction(state.activeChaser, VoiceReactionEvent.HOME_BUSTED_BY_CARO, forceImmediate = true)
         }
 
         _uiState.update { current ->
@@ -1087,8 +1893,17 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         val theme = LevelCatalog.forLevel(state.level)
         val runner = state.selectedRunner
 
+        val preTickVehicle = if (state.activeVehicleState.phase == VehicleRidePhase.RIDING ||
+            state.activeVehicleState.phase == VehicleRidePhase.MOUNTING
+        ) {
+            state.activeVehicleState.vehicle
+        } else {
+            null
+        }
+        val laneAgilityMult = preTickVehicle?.let { state.vehicleUpgradeFor(it).effectiveLaneAgilityMultiplier } ?: 1f
+
         val laneDiff = state.playerLane - state.playerVisualLane
-        val laneLerp = 1f - exp(-15.5f * dt)
+        val laneLerp = 1f - exp(-15.5f * laneAgilityMult * dt)
         val newVisualLane = if (abs(laneDiff) < 0.006f) {
             state.playerLane.toFloat()
         } else {
@@ -1107,9 +1922,32 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             state.caroVisualLane + caroDiff * caroLerp
         }
 
+        val chaser = state.activeChaser
+        val activeStage = state.activeCampaignStage
         val nextInvuln = (state.invulnerableSec - dt).coerceAtLeast(0f)
         var speedBoostSec = (state.speedBoostSec - dt).coerceAtLeast(0f)
         var shieldSec = (state.shieldSec - dt).coerceAtLeast(0f)
+        val nextChaserEntrance = (state.chaserEntranceProgress + dt * 2.1f).coerceAtMost(1f)
+        var nextChaserFrustrated = (state.chaserFrustratedSec - dt).coerceAtLeast(0f)
+        var nextChaserSurge = (state.chaserSurgeSec - dt).coerceAtLeast(0f)
+        var nextPlayerHit = (state.playerHitReactionSec - dt).coerceAtLeast(0f)
+        var nextPlayerCelebrate = (state.playerCelebrateSec - dt).coerceAtLeast(0f)
+        var nextPlayerDodge = (state.playerDodgeSec - dt).coerceAtLeast(0f)
+        var nextChaserAbility = state.activeChaserAbility
+        var nextChaserAbilitySec = (state.chaserAbilityRemainingSec - dt).coerceAtLeast(0f)
+        if (nextChaserAbility != null && nextChaserAbilitySec <= 0f) {
+            nextChaserAbility = null
+            nextChaserAbilitySec = 0f
+        }
+        var nextRunnerAbilityBlockedSec = (state.runnerAbilityBlockedSec - dt).coerceAtLeast(0f)
+        val nextCaroNotifications = state.caroNotifications
+            .map { it.copy(remainingSec = it.remainingSec - dt) }
+            .filter { it.remainingSec > 0f }
+            .toMutableList()
+        var nextCaroMistakeStreak = state.caroMistakeStreak
+        var nextStageDodges = state.stageDodgesDone
+        var nextBossState = state.bossState
+        var nextQuickChallenge = state.activeQuickChallenge
         if (bannerTimer > 0f) bannerTimer = (bannerTimer - dt).coerceAtLeast(0f)
         if (wifiSoundCooldown > 0f) wifiSoundCooldown = (wifiSoundCooldown - dt).coerceAtLeast(0f)
         if (caroVoiceTauntCooldown > 0f) caroVoiceTauntCooldown = (caroVoiceTauntCooldown - dt).coerceAtLeast(0f)
@@ -1190,6 +2028,95 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
+        // Tick Escape Vehicle state machine (MOUNTING -> RIDING -> DISMOUNTING) & per-vehicle cooldowns
+        var nextVehicleState = state.activeVehicleState
+        val nextVehicleCooldowns = state.vehicleCooldowns.toMutableMap()
+        val activeVeh = nextVehicleState.vehicle
+        if (activeVeh != null) {
+            val vehUpgrades = state.vehicleUpgradeFor(activeVeh)
+            when (nextVehicleState.phase) {
+                VehicleRidePhase.MOUNTING -> {
+                    val prog = (nextVehicleState.transitionProgress + dt * 3.4f).coerceAtMost(1f)
+                    nextVehicleState = if (prog >= 1f) {
+                        nextVehicleState.copy(phase = VehicleRidePhase.RIDING, transitionProgress = 1f)
+                    } else {
+                        nextVehicleState.copy(transitionProgress = prog)
+                    }
+                }
+                VehicleRidePhase.RIDING -> {
+                    val rem = (nextVehicleState.remainingSec - dt).coerceAtLeast(0f)
+                    val pct = if (nextVehicleState.maxDurationSec > 0f) {
+                        (rem / nextVehicleState.maxDurationSec * 100f).coerceIn(0f, 100f)
+                    } else {
+                        0f
+                    }
+                    val elapsed = nextVehicleState.elapsedRidingSec + dt
+                    if (rem <= 0f) {
+                        audioEngine.playSfx(SfxType.VEHICLE_DISMOUNT)
+                        newToasts += FloatingToast(
+                            id = nextToastId++,
+                            text = "🔋 ${activeVeh.emoji} Batería agotada · A pie",
+                            lane = state.playerLane,
+                            y = 0.60f,
+                            color = MangoGold
+                        )
+                        nextVehicleState = nextVehicleState.copy(
+                            phase = VehicleRidePhase.DISMOUNTING,
+                            transitionProgress = 1f,
+                            remainingSec = 0f,
+                            energyPercent = 0f,
+                            elapsedRidingSec = elapsed
+                        )
+                    } else {
+                        nextVehicleState = nextVehicleState.copy(
+                            remainingSec = rem,
+                            energyPercent = pct,
+                            elapsedRidingSec = elapsed
+                        )
+                    }
+                }
+                VehicleRidePhase.DISMOUNTING -> {
+                    val prog = (nextVehicleState.transitionProgress - dt * 3.8f).coerceAtLeast(0f)
+                    if (prog <= 0f) {
+                        // Early manual dismount earns a slightly shorter recharge wait
+                        val cooldownFactor = (1f - (nextVehicleState.energyPercent / 250f)).coerceIn(0.45f, 1f)
+                        nextVehicleCooldowns[activeVeh] = vehUpgrades.effectiveCooldownSec * cooldownFactor
+                        nextVehicleState = ActiveVehicleRuntimeState()
+                    } else {
+                        nextVehicleState = nextVehicleState.copy(transitionProgress = prog)
+                    }
+                }
+                VehicleRidePhase.INACTIVE -> Unit
+            }
+        }
+        for (veh in EscapeVehicleType.entries) {
+            val prevCd = nextVehicleCooldowns[veh] ?: 0f
+            if (prevCd > 0f) {
+                val updatedCd = (prevCd - dt).coerceAtLeast(0f)
+                nextVehicleCooldowns[veh] = updatedCd
+                if (updatedCd <= 0f && veh.owner == runner && !nextVehicleState.isActiveOrTransitioning) {
+                    audioEngine.playSfx(SfxType.VEHICLE_READY)
+                    newToasts += FloatingToast(
+                        id = nextToastId++,
+                        text = "${veh.emoji} ¡${veh.shortLabel} listo!",
+                        lane = state.playerLane,
+                        y = 0.56f,
+                        color = veh.accentColor
+                    )
+                }
+            }
+        }
+
+        val activeRidingVehicle = if (nextVehicleState.phase == VehicleRidePhase.RIDING ||
+            nextVehicleState.phase == VehicleRidePhase.MOUNTING
+        ) {
+            nextVehicleState.vehicle
+        } else {
+            null
+        }
+        val activeVehicleUpgrades = activeRidingVehicle?.let { state.vehicleUpgradeFor(it) }
+        val vehicleSpeedMult = activeVehicleUpgrades?.effectiveSpeedMultiplier ?: 1f
+
         val isStealthActive = nextActiveAbility == CharacterAbility.STEALTH_MODE
         val isMagnetActive = nextActiveAbility == CharacterAbility.WIFI_MAGNET
         val isCoffeeActive = nextActiveAbility == CharacterAbility.COFFEE_BOOST
@@ -1199,18 +2126,31 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         var nextCaroLane = state.caroLane
         if (quoteTimer > 3.2f) {
             quoteTimer = 0f
-            nextCaroQuote = if (isStealthActive) "¿Dónde se metió Giuly?!" else LevelCatalog.caroChasingQuotes.random()
+            nextCaroQuote = if (isStealthActive) {
+                "¿Dónde se metió ${runner.displayName}?!"
+            } else {
+                chaser.chaseQuotes.random()
+            }
         }
-        if (!isStealthActive && Random.nextFloat() < dt * (0.95f + state.level * 0.25f)) {
+        if (!isStealthActive && Random.nextFloat() < dt * (0.95f + state.level * 0.25f) * chaser.trackSpeedMultiplier) {
             nextCaroLane = state.playerLane
         }
 
         val wifiSpeedBoost = if (state.inWifiZone) 1.14f else 1f
         val turboSpeedBoost = if (speedBoostSec > 0f) 1.36f else 1f
         val coffeeSpeedBoost = if (isCoffeeActive) 1.34f else 1f
-        val effectiveSpeed = theme.roadSpeed * wifiSpeedBoost * turboSpeedBoost * coffeeSpeedBoost
-        val nextScroll = (state.scrollOffset + effectiveSpeed * dt * 2.2f) % 1f
-        val strideRate = 10.5f + effectiveSpeed * 9.5f + if (speedBoostSec > 0f || isCoffeeActive) 4.2f else 0f
+        val stageSpeedMult = activeStage?.speedMultiplier ?: 1f
+        val bossSpeedMult = if (nextBossState.phase == BossBattlePhase.ACTIVE) {
+            1f + (nextBossState.currentWavePhase - 1) * 0.05f
+        } else {
+            1f
+        }
+        val effectiveSpeed = theme.roadSpeed * wifiSpeedBoost * turboSpeedBoost * coffeeSpeedBoost * vehicleSpeedMult * stageSpeedMult * bossSpeedMult
+        // Exact continuous road Z distance traveled (1:1 synced with obstacle approach entity.y += effectiveSpeed * dt)
+        val nextScroll = state.scrollOffset + effectiveSpeed * dt
+        val strideRate = 10.5f + effectiveSpeed * 9.5f +
+            (if (speedBoostSec > 0f || isCoffeeActive) 4.2f else 0f) +
+            (if (activeRidingVehicle != null) 3.4f else 0f)
         val nextRunPhase = (state.runAnimPhase + dt * strideRate) % (2f * PI.toFloat())
 
         var score = state.score
@@ -1240,7 +2180,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 updated.type == EntityType.GOLDEN_PHONE ||
                 updated.type == EntityType.ALLY_BOOST ||
                 updated.type == EntityType.SPEED_BOOST ||
-                updated.type == EntityType.SHIELD_ITEM
+                updated.type == EntityType.SHIELD_ITEM ||
+                updated.type == EntityType.HYDRATION_PICKUP
             if (isMagnetActive && isMagnetizable && !updated.collected && nextY in 0.42f..0.82f) {
                 updated = updated.copy(lane = state.playerLane)
             }
@@ -1321,6 +2262,14 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                         audioEngine.playSfx(SfxType.GOLDEN_PHONE)
                         speakReaction(runner, VoiceReactionEvent.GOLDEN_PHONE_OR_COMBO)
                         newParticles += ParticleEmitter.emitPhonePickup(updated.lane.toFloat(), playerY, isGolden = true)
+                        if (nextBossState.phase == BossBattlePhase.ACTIVE) {
+                            val nextHp = (nextBossState.resistanceCurrent - 8).coerceAtLeast(0)
+                            nextBossState = nextBossState.copy(
+                                resistanceCurrent = nextHp,
+                                hitFlashSec = 0.45f,
+                                currentWavePhase = bossPhaseForHp(nextHp, nextBossState.resistanceMax)
+                            )
+                        }
                         newToasts += FloatingToast(
                             id = nextToastId++,
                             text = "+$pts ✨ +10🪙",
@@ -1328,6 +2277,14 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                             y = playerY - 0.08f,
                             color = MangoGold
                         )
+                        if (activeRidingVehicle == EscapeVehicleType.BICYCLE && nextVehicleState.isRiding) {
+                            val recoveredSec = (nextVehicleState.remainingSec + 0.85f).coerceAtMost(nextVehicleState.maxDurationSec)
+                            nextVehicleState = nextVehicleState.copy(
+                                remainingSec = recoveredSec,
+                                energyPercent = (recoveredSec / nextVehicleState.maxDurationSec * 100f).coerceIn(0f, 100f)
+                            )
+                            audioEngine.playSfx(SfxType.VEHICLE_ENERGY_RECOVER)
+                        }
                     }
 
                     EntityType.ALLY_BOOST -> if (!updated.collected) {
@@ -1379,12 +2336,41 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                         unflushedPowerUps += 1
                         shieldSec = state.shieldMaxSec
                         score += 25
+                        nextPlayerCelebrate = maxOf(nextPlayerCelebrate, 0.65f)
                         audioEngine.playSfx(SfxType.SHIELD_PICKUP)
                         speakReaction(runner, VoiceReactionEvent.POWERUP_SHIELD)
                         newParticles += ParticleEmitter.emitShieldPickup(newVisualLane, playerY)
                         newToasts += FloatingToast(
                             id = nextToastId++,
-                            text = "🛡️ ¡ESCUDO ANTI-CARO!",
+                            text = "🛡️ ¡ESCUDO ACTIVADO!",
+                            lane = updated.lane,
+                            y = playerY - 0.09f,
+                            color = WifiCyan
+                        )
+                    }
+
+                    EntityType.HYDRATION_PICKUP -> if (!updated.collected) {
+                        updated = updated.copy(collected = true)
+                        energy = (energy + 16f).coerceAtMost(100f)
+                        caroDistance = (caroDistance + 11f).coerceAtMost(100f)
+                        score += 30
+                        runCoins += 5
+                        nextPlayerCelebrate = maxOf(nextPlayerCelebrate, 0.85f)
+                        audioEngine.playSfx(SfxType.HYDRATION_PICKUP)
+                        speakChaserReaction(chaser, VoiceReactionEvent.HYDRATION_BONUS)
+                        newParticles += ParticleEmitter.emitWifiZonePickup(newVisualLane, playerY)
+                        if (nextBossState.phase == BossBattlePhase.ACTIVE) {
+                            val nextHp = (nextBossState.resistanceCurrent - 8).coerceAtLeast(0)
+                            nextBossState = nextBossState.copy(
+                                resistanceCurrent = nextHp,
+                                hitFlashSec = 0.45f,
+                                currentWavePhase = bossPhaseForHp(nextHp, nextBossState.resistanceMax)
+                            )
+                            audioEngine.playSfx(SfxType.BOSS_HIT, pitchScale = 1.08f)
+                        }
+                        newToasts += FloatingToast(
+                            id = nextToastId++,
+                            text = "${updated.obstacleEmoji.ifEmpty { "💧" }} ¡${updated.label} +16⚡!",
                             lane = updated.lane,
                             y = playerY - 0.09f,
                             color = WifiCyan
@@ -1393,35 +2379,126 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
 
                     EntityType.CHORE_OBSTACLE -> if (!updated.collected && nextInvuln <= 0f) {
                         updated = updated.copy(collected = true)
-                        if (!updated.isHighObstacle && nextJumpHeight > 0.15f) {
+                        val jumpClearThreshold = when (activeRidingVehicle) {
+                            EscapeVehicleType.BICYCLE -> 0.10f
+                            EscapeVehicleType.ELECTRIC_SCOOTER -> 0.11f
+                            else -> 0.15f
+                        }
+                        if (!updated.isHighObstacle && nextJumpHeight > jumpClearThreshold) {
                             // Stylish jump cleanly clears low ground barriers!
-                            score += 15
-                            caroDistance = (caroDistance + 3f).coerceAtMost(100f)
-                            audioEngine.playSfx(SfxType.PHONE_PICKUP, pitchScale = 1.28f)
+                            val scooterBonus = if (activeRidingVehicle == EscapeVehicleType.ELECTRIC_SCOOTER) 10 else 0
+                            score += 15 + scooterBonus
+                            nextStageDodges += 1
+                            nextCaroMistakeStreak = 0
+                            caroDistance = (caroDistance + 4f).coerceAtMost(100f)
+                            nextPlayerDodge = 0.45f
+                            nextPlayerCelebrate = maxOf(nextPlayerCelebrate, 0.55f)
+                            nextChaserFrustrated = maxOf(nextChaserFrustrated, 0.95f)
+                            if (activeRidingVehicle == EscapeVehicleType.BICYCLE && nextVehicleState.isRiding) {
+                                val recSec = (nextVehicleState.remainingSec + activeRidingVehicle.energyRecoveryOnSkillSec)
+                                    .coerceAtMost(nextVehicleState.maxDurationSec)
+                                nextVehicleState = nextVehicleState.copy(
+                                    remainingSec = recSec,
+                                    energyPercent = (recSec / nextVehicleState.maxDurationSec * 100f).coerceIn(0f, 100f)
+                                )
+                                energy = (energy + 6f).coerceAtMost(100f)
+                                audioEngine.playSfx(SfxType.VEHICLE_ENERGY_RECOVER)
+                            }
+                            if (nextBossState.phase == BossBattlePhase.ACTIVE) {
+                                val nextHp = (nextBossState.resistanceCurrent - 10).coerceAtLeast(0)
+                                nextBossState = nextBossState.copy(
+                                    resistanceCurrent = nextHp,
+                                    hitFlashSec = 0.5f,
+                                    currentWavePhase = bossPhaseForHp(nextHp, nextBossState.resistanceMax)
+                                )
+                                audioEngine.playSfx(SfxType.BOSS_HIT, pitchScale = 1.1f)
+                            } else {
+                                audioEngine.playSfx(SfxType.ESCAPE_CHEER, pitchScale = 1.15f)
+                            }
+                            if (Random.nextFloat() < 0.35f) {
+                                speakChaserReaction(chaser, VoiceReactionEvent.CHASER_ESCAPE)
+                            }
                             newParticles += ParticleEmitter.emitJumpTakeoff(newVisualLane, playerY)
                             newToasts += FloatingToast(
                                 id = nextToastId++,
-                                text = "⬆️ ¡Salto Pro! +15",
+                                text = when (activeRidingVehicle) {
+                                    EscapeVehicleType.BICYCLE -> "🚲 ¡Salto Hábil! +Energía"
+                                    EscapeVehicleType.ELECTRIC_SCOOTER -> "🛴 ¡Salto Eléctrico! +25"
+                                    else -> "⬆️ ¡Salto Pro! +15"
+                                },
                                 lane = updated.lane,
                                 y = playerY - 0.10f,
                                 color = EnergyHigh
                             )
                         } else if (updated.isHighObstacle && nextSlideSec > 0f) {
                             // Stylish parkour slide slips cleanly underneath overhead barriers!
-                            score += 15
-                            caroDistance = (caroDistance + 3f).coerceAtMost(100f)
-                            audioEngine.playSfx(SfxType.LANE_SWIPE, pitchScale = 1.32f)
+                            val scooterBonus = if (activeRidingVehicle == EscapeVehicleType.ELECTRIC_SCOOTER) 10 else 0
+                            score += 15 + scooterBonus
+                            nextStageDodges += 1
+                            nextCaroMistakeStreak = 0
+                            caroDistance = (caroDistance + 4f).coerceAtMost(100f)
+                            nextPlayerDodge = 0.45f
+                            nextPlayerCelebrate = maxOf(nextPlayerCelebrate, 0.55f)
+                            nextChaserFrustrated = maxOf(nextChaserFrustrated, 0.95f)
+                            if (activeRidingVehicle == EscapeVehicleType.BICYCLE && nextVehicleState.isRiding) {
+                                val recSec = (nextVehicleState.remainingSec + activeRidingVehicle.energyRecoveryOnSkillSec)
+                                    .coerceAtMost(nextVehicleState.maxDurationSec)
+                                nextVehicleState = nextVehicleState.copy(
+                                    remainingSec = recSec,
+                                    energyPercent = (recSec / nextVehicleState.maxDurationSec * 100f).coerceIn(0f, 100f)
+                                )
+                                energy = (energy + 6f).coerceAtMost(100f)
+                                audioEngine.playSfx(SfxType.VEHICLE_ENERGY_RECOVER)
+                            }
+                            if (nextBossState.phase == BossBattlePhase.ACTIVE) {
+                                val nextHp = (nextBossState.resistanceCurrent - 10).coerceAtLeast(0)
+                                nextBossState = nextBossState.copy(
+                                    resistanceCurrent = nextHp,
+                                    hitFlashSec = 0.5f,
+                                    currentWavePhase = bossPhaseForHp(nextHp, nextBossState.resistanceMax)
+                                )
+                                audioEngine.playSfx(SfxType.BOSS_HIT, pitchScale = 1.05f)
+                            } else {
+                                audioEngine.playSfx(SfxType.ESCAPE_CHEER, pitchScale = 1.05f)
+                            }
+                            if (Random.nextFloat() < 0.35f) {
+                                speakChaserReaction(chaser, VoiceReactionEvent.CHASER_ESCAPE)
+                            }
                             newParticles += ParticleEmitter.emitSlideSparks(newVisualLane, playerY)
                             newToasts += FloatingToast(
                                 id = nextToastId++,
-                                text = "⬇️ ¡Desliz Pro! +15",
+                                text = when (activeRidingVehicle) {
+                                    EscapeVehicleType.BICYCLE -> "🚲 ¡Esquive Hábil! +Energía"
+                                    EscapeVehicleType.ELECTRIC_SCOOTER -> "🛴 ¡Desliz Eléctrico! +25"
+                                    else -> "⬇️ ¡Desliz Pro! +15"
+                                },
                                 lane = updated.lane,
                                 y = playerY - 0.08f,
                                 color = WifiCyan
                             )
+                        } else if (!updated.isHighObstacle && activeRidingVehicle != null && nextVehicleState.armorHitsRemaining > 0) {
+                            // Balanced vehicle armor: Compact Car (or Lv.3 protected vehicle) smashes minor LOW obstacles only!
+                            // High barriers & zero-armor collisions remain dangerous (never permanent invulnerability).
+                            val remainingArmor = (nextVehicleState.armorHitsRemaining - 1).coerceAtLeast(0)
+                            nextVehicleState = nextVehicleState.copy(armorHitsRemaining = remainingArmor)
+                            score += 25
+                            nextStageDodges += 1
+                            caroDistance = (caroDistance + 6f).coerceAtMost(100f)
+                            nextChaserFrustrated = maxOf(nextChaserFrustrated, 1.15f)
+                            nextPlayerCelebrate = maxOf(nextPlayerCelebrate, 0.55f)
+                            audioEngine.playSfx(SfxType.VEHICLE_ARMOR_SMASH)
+                            newParticles += ParticleEmitter.emitShieldImpact(newVisualLane, playerY, isClutchCaroBlock = false)
+                            newToasts += FloatingToast(
+                                id = nextToastId++,
+                                text = "${activeRidingVehicle.emoji} ¡Parachoques protegió! (${remainingArmor}🛡️)",
+                                lane = updated.lane,
+                                y = playerY - 0.09f,
+                                color = activeVehicleUpgrades?.resolvedPrimaryColor ?: WifiCyan
+                            )
                         } else if (isStealthActive) {
                             // Giuly phases invisibly right past obstacles!
                             score += 10
+                            nextChaserFrustrated = maxOf(nextChaserFrustrated, 0.85f)
                             audioEngine.playSfx(SfxType.LANE_SWIPE, pitchScale = 1.35f)
                             newToasts += FloatingToast(
                                 id = nextToastId++,
@@ -1433,6 +2510,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                         } else if (isCoffeeActive) {
                             // Néstor's Espresso Coffee Turbo smashes obstacles!
                             score += 20
+                            nextChaserFrustrated = maxOf(nextChaserFrustrated, 1.0f)
                             audioEngine.playSfx(SfxType.SHIELD_BREAK, pitchScale = 1.25f)
                             newParticles += ParticleEmitter.emitSpeedBoostPickup(newVisualLane, playerY)
                             newToasts += FloatingToast(
@@ -1447,6 +2525,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                             shieldSec = 0f
                             caroDistance = (caroDistance + 12f).coerceAtMost(100f)
                             score += 20
+                            nextPlayerCelebrate = maxOf(nextPlayerCelebrate, 0.70f)
+                            nextChaserFrustrated = maxOf(nextChaserFrustrated, 1.15f)
                             audioEngine.playSfx(SfxType.SHIELD_BREAK)
                             speakReaction(runner, VoiceReactionEvent.POWERUP_SHIELD)
                             newParticles += ParticleEmitter.emitShieldImpact(newVisualLane, playerY, isClutchCaroBlock = false)
@@ -1460,6 +2540,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                         } else if (speedBoostSec > 0f) {
                             // Turbo sprint smashes right past minor chore warnings!
                             score += 15
+                            nextChaserFrustrated = maxOf(nextChaserFrustrated, 0.90f)
                             audioEngine.playSfx(SfxType.SHIELD_BREAK, pitchScale = 1.2f)
                             newParticles += ParticleEmitter.emitSpeedBoostPickup(newVisualLane, playerY)
                             newToasts += FloatingToast(
@@ -1471,14 +2552,36 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                             )
                         } else {
                             combo = 0
-                            val damage = 15f * runner.caroResistanceMultiplier
+                            val vehImpactMult = activeVehicleUpgrades?.impactPenaltyMultiplier ?: 1f
+                            val damage = 15f * runner.caroResistanceMultiplier * vehImpactMult
                             energy = (energy - damage).coerceAtLeast(0f)
-                            caroDistance = (caroDistance - 17f).coerceAtLeast(0f)
-                            audioEngine.playSfx(SfxType.OBSTACLE_HIT)
-                            speakReaction(runner, VoiceReactionEvent.OBSTACLE_HIT)
+                            caroDistance = (caroDistance - updated.chaserSurgeMeters * vehImpactMult).coerceAtLeast(0f)
+                            nextPlayerHit = 0.78f
+                            val hitSfx = if (updated.obstacleTheme == ObstacleTheme.SCHOOL_HOMEWORK) {
+                                SfxType.SCHOOL_OBSTACLE
+                            } else {
+                                SfxType.OBSTACLE_HIT
+                            }
+                            audioEngine.playSfx(hitSfx)
+                            if (updated.obstacleTheme == ObstacleTheme.NUTRITION_SNACK) {
+                                nextChaserSurge = 2.0f
+                                speakChaserReaction(chaser, VoiceReactionEvent.SNACK_TEMPTATION)
+                            } else if (chaser == ChaserType.CARO) {
+                                // Caro accelerates progressively on repeated mistakes and emits fictional in-game alert!
+                                nextCaroMistakeStreak += 1
+                                nextChaserSurge = maxOf(nextChaserSurge, 2.2f + nextCaroMistakeStreak * 0.65f)
+                                nextCaroNotifications += createCaroNotification()
+                                audioEngine.playSfx(SfxType.CARO_NOTIFICATION)
+                                speakReaction(runner, VoiceReactionEvent.OBSTACLE_HIT)
+                            } else {
+                                if (chaser == ChaserType.LA_CANIVARE) {
+                                    nextChaserSurge = 2.2f
+                                }
+                                speakReaction(runner, VoiceReactionEvent.OBSTACLE_HIT)
+                            }
                             newToasts += FloatingToast(
                                 id = nextToastId++,
-                                text = "¡${updated.label}! -${damage.toInt()}⚡",
+                                text = "${updated.obstacleEmoji} ¡${updated.label}! -${damage.toInt()}⚡".trim(),
                                 lane = updated.lane,
                                 y = playerY - 0.08f,
                                 color = EnergyLow
@@ -1497,15 +2600,130 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
+        // Tick interactive Quick Challenge timer (La Nutrióloga / La Canívare / Caro)
+        if (nextQuickChallenge != null) {
+            val remaining = nextQuickChallenge.remainingSec - dt
+            if (remaining <= 0f) {
+                nextQuickChallenge = null
+                caroDistance = (caroDistance - 10f).coerceAtLeast(8f)
+                nextChaserSurge = maxOf(nextChaserSurge, 2.0f)
+                audioEngine.playSfx(SfxType.QUIZ_WRONG)
+                if (chaser == ChaserType.CARO) {
+                    nextCaroMistakeStreak += 1
+                    nextCaroNotifications += createCaroNotification()
+                }
+                newToasts += FloatingToast(
+                    id = nextToastId++,
+                    text = "⏰ ¡Tiempo agotado!",
+                    lane = state.playerLane,
+                    y = 0.56f,
+                    color = EnergyLow
+                )
+            } else {
+                nextQuickChallenge = nextQuickChallenge.copy(remainingSec = remaining)
+            }
+        }
+
+        // Tick Final Boss state machine (Intro -> Active Phases -> Resistance Drain)
+        var triggerBossAbilityBurst = false
+        if (nextBossState.phase == BossBattlePhase.INTRO) {
+            val introLeft = (nextBossState.introTimerSec - dt).coerceAtLeast(0f)
+            nextBossState = if (introLeft <= 0f) {
+                bannerTimer = 2.4f
+                audioEngine.playSfx(SfxType.CHASER_ABILITY)
+                newToasts += FloatingToast(
+                    id = nextToastId++,
+                    text = "⚔️ ¡A RESISTIR AL JEFE!",
+                    lane = state.playerLane,
+                    y = 0.52f,
+                    color = MangoGold
+                )
+                nextBossState.copy(phase = BossBattlePhase.ACTIVE, introTimerSec = 0f)
+            } else {
+                nextBossState.copy(introTimerSec = introLeft)
+            }
+        } else if (nextBossState.phase == BossBattlePhase.ACTIVE) {
+            val nextHitFlash = (nextBossState.hitFlashSec - dt).coerceAtLeast(0f)
+            var nextBossCd = nextBossState.bossAttackCooldownSec - dt
+            bossPassiveDamageAcc += dt * 2.8f
+            var nextHp = nextBossState.resistanceCurrent
+            if (bossPassiveDamageAcc >= 1f) {
+                val passiveDmg = bossPassiveDamageAcc.toInt()
+                bossPassiveDamageAcc -= passiveDmg
+                nextHp = (nextHp - passiveDmg).coerceAtLeast(0)
+            }
+            val nextWavePhase = bossPhaseForHp(nextHp, nextBossState.resistanceMax)
+            if (nextBossCd <= 0f && nextHp > 0) {
+                triggerBossAbilityBurst = true
+                nextBossCd = (9.6f - (nextWavePhase - 1) * 1.4f).coerceAtLeast(6.2f)
+            }
+            nextBossState = nextBossState.copy(
+                resistanceCurrent = nextHp,
+                hitFlashSec = nextHitFlash,
+                currentWavePhase = nextWavePhase,
+                bossAttackCooldownSec = nextBossCd
+            )
+        }
+
+        // Trigger exclusive Chaser Special Ability periodically (or on Boss attack burst)
+        val allowAbilityCountdown = nextBossState.phase != BossBattlePhase.INTRO && nextChaserAbility == null
+        if (allowAbilityCountdown) {
+            chaserAbilityCooldownSec -= dt
+        }
+        val shouldFireChaserAbility = triggerBossAbilityBurst || (allowAbilityCountdown && chaserAbilityCooldownSec <= 0f)
+        if (shouldFireChaserAbility && nextBossState.phase != BossBattlePhase.INTRO) {
+            val ability = chaser.specialAbility
+            val isBossActive = nextBossState.phase == BossBattlePhase.ACTIVE
+            val difficultyTier = activeStage?.stageNumber ?: state.level.coerceIn(1, 4)
+            nextChaserAbility = ability
+            nextChaserAbilitySec = ability.durationSec
+            nextChaserSurge = maxOf(nextChaserSurge, 2.3f)
+            chaserAbilityCooldownSec = if (isBossActive) 10.5f else ability.cooldownSec
+            spawnChaserAbilitySequence(movedEntities, chaser, isBossActive)
+            audioEngine.playSfx(SfxType.CHASER_ABILITY)
+            if (nextQuickChallenge == null) {
+                nextQuickChallenge = CampaignCatalog.createQuickChallenge(
+                    id = nextChallengeId++,
+                    chaser = chaser,
+                    difficultyTier = difficultyTier,
+                    isBossPhase = isBossActive
+                )
+            }
+            if (chaser == ChaserType.CARO) {
+                // Strictly in-game temporary runner ability lock + fictional notification
+                nextRunnerAbilityBlockedSec = maxOf(nextRunnerAbilityBlockedSec, if (isBossActive) 5.2f else 4.0f)
+                nextCaroNotifications += createCaroNotification()
+                audioEngine.playSfx(SfxType.CARO_NOTIFICATION)
+            }
+            newToasts += FloatingToast(
+                id = nextToastId++,
+                text = "${ability.emoji} ¡${ability.title}!",
+                lane = state.playerLane,
+                y = 0.54f,
+                color = ability.accentColor
+            )
+            speakChaserReaction(chaser, VoiceReactionEvent.CHASER_ABILITY)
+        }
+
         spawnAccumulator -= dt
         if (spawnAccumulator <= 0f) {
-            spawnAccumulator = theme.spawnIntervalSec * Random.nextFloat().let { 0.82f + it * 0.36f }
-            spawnWave(movedEntities, state.level, energy, caroDistance, runner)
+            val densityMult = (activeStage?.obstacleDensityMultiplier ?: 1f) * if (nextChaserAbility != null) 1.18f else 1f
+            spawnAccumulator = (theme.spawnIntervalSec / densityMult).coerceAtLeast(0.42f) * Random.nextFloat().let { 0.82f + it * 0.36f }
+            spawnWave(
+                entities = movedEntities,
+                level = state.level,
+                currentEnergy = energy,
+                caroDistance = caroDistance,
+                activeRunner = runner,
+                activeChaser = chaser,
+                densityMultiplier = densityMult
+            )
         }
 
         val scoreRateBoost = when {
             speedBoostSec > 0f -> 1.6f
             isCoffeeActive -> 1.5f
+            activeRidingVehicle != null -> 1.28f
             else -> 1f
         }
         distanceScoreAccumulator += dt * (4.5f + state.level * 1.4f) * scoreRateBoost
@@ -1516,7 +2734,11 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val passiveDrain = (2.8f + state.level * 0.45f) * dt
-        val caroClosingRate = (3.6f * theme.caroBasePressure + if (energy < 30f) 3.5f else 0f) * dt
+        val surgeFactor = if (nextChaserSurge > 0f) 1.28f else 1f
+        val stagePressureMult = activeStage?.pressureMultiplier ?: 1f
+        val caroMistakeBoost = if (chaser == ChaserType.CARO) 1f + nextCaroMistakeStreak * 0.08f else 1f
+        val vehicleChaserAdapt = if (activeRidingVehicle != null) 1.08f else 1f
+        val caroClosingRate = (3.6f * theme.caroBasePressure * chaser.pressureMultiplier * stagePressureMult * caroMistakeBoost * surgeFactor * vehicleChaserAdapt + if (energy < 30f) 3.5f else 0f) * dt
         if (isMagnetActive) {
             energy = (energy + 8f * dt).coerceAtMost(100f)
         }
@@ -1525,8 +2747,15 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         } else if (isStealthActive) {
             caroDistance = (caroDistance + 11.0f * dt).coerceAtMost(100f)
         } else if (speedBoostSec > 0f) {
-            // Speed boost rapidly opens distance from Caro!
+            // Speed boost rapidly opens distance from chaser!
             caroDistance = (caroDistance + 12.5f * dt).coerceAtMost(100f)
+        } else if (activeRidingVehicle != null) {
+            // Vehicle speed pulls away from ALL 3 chasers while chaser dynamically adapts pursuit tension
+            val escapeGain = ((vehicleSpeedMult - 1f) * 20f * dt - caroClosingRate * 0.55f)
+            caroDistance = (caroDistance + escapeGain).coerceIn(0f, 100f)
+            if (!inWifi && !isMagnetActive) {
+                energy = (energy - passiveDrain * 0.65f).coerceAtLeast(0f)
+            }
         } else if (!inWifi) {
             if (!isMagnetActive) {
                 energy = (energy - passiveDrain).coerceAtLeast(0f)
@@ -1537,15 +2766,15 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         val caroDraining = caroDistance < 44f && shieldSec <= 0f && speedBoostSec <= 0f && !isStealthActive && !isCoffeeActive
         if (caroDraining && nextInvuln <= 0f) {
             val proximityFactor = ((44f - caroDistance) / 44f).coerceIn(0.15f, 1f)
-            val momDrain = (11.5f * proximityFactor * runner.caroResistanceMultiplier) * dt
+            val momDrain = (11.5f * proximityFactor * runner.caroResistanceMultiplier * chaser.pressureMultiplier) * dt
             energy = (energy - momDrain).coerceAtLeast(0f)
             if (caroVoiceTauntCooldown <= 0f) {
-                caroVoiceTauntCooldown = 6.5f
-                speakReaction(FamilyCharacter.CARO, VoiceReactionEvent.CARO_CLOSE_TAUNT)
+                caroVoiceTauntCooldown = 6.2f
+                speakChaserReaction(chaser, VoiceReactionEvent.CARO_CLOSE_TAUNT)
             }
         }
 
-        // Continuous particle trails while inside a Wi-Fi zone, blazing Turbo, or crouch-sliding
+        // Continuous particle trails while inside a Wi-Fi zone, blazing Turbo, riding a Vehicle, or sliding
         particleTrailAccumulator += dt
         if (particleTrailAccumulator >= 0.085f) {
             particleTrailAccumulator = 0f
@@ -1555,21 +2784,33 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             if (speedBoostSec > 0f || isCoffeeActive) {
                 newParticles += ParticleEmitter.emitSpeedBoostTrail(newVisualLane, playerY, isCoffee = isCoffeeActive)
             }
+            if (activeRidingVehicle != null) {
+                when (activeRidingVehicle) {
+                    EscapeVehicleType.ELECTRIC_SCOOTER ->
+                        newParticles += ParticleEmitter.emitWifiZoneTrail(newVisualLane, playerY + 0.02f)
+                    EscapeVehicleType.BICYCLE ->
+                        newParticles += ParticleEmitter.emitSlideSparks(newVisualLane, playerY + 0.02f)
+                    EscapeVehicleType.COMPACT_CAR ->
+                        newParticles += ParticleEmitter.emitSpeedBoostTrail(newVisualLane, playerY + 0.03f, isCoffee = false)
+                }
+            }
             if (nextSlideSec > 0f && nextJumpHeight <= 0.04f) {
                 newParticles += ParticleEmitter.emitSlideSparks(newVisualLane, playerY)
             }
         }
 
-        // Clutch Shield Save if Caro reaches 0m while shield is active!
+        // Clutch Shield Save if chaser reaches 0m while shield is active!
         if (caroDistance <= 0.5f && shieldSec > 0f) {
             shieldSec = 0f
             caroDistance = 46f
+            nextChaserFrustrated = 1.5f
+            nextPlayerCelebrate = 0.90f
             audioEngine.playSfx(SfxType.SHIELD_BREAK)
             speakReaction(runner, VoiceReactionEvent.POWERUP_SHIELD)
             newParticles += ParticleEmitter.emitShieldImpact(newVisualLane, playerY + 0.06f, isClutchCaroBlock = true)
             newToasts += FloatingToast(
                 id = nextToastId++,
-                text = "🛡️ ¡Escudo frenó a Caro!",
+                text = "🛡️ ¡Escudo frenó a ${chaser.shortName}!",
                 lane = state.playerLane,
                 y = playerY - 0.10f,
                 color = WifiCyan
@@ -1638,7 +2879,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         checkNewChallengeCompletions(newToasts, state.playerLane)
 
         audioEngine.updateMusicState(
-            newMood = MusicMood.CITY_CHASE,
+            newMood = if (nextBossState.isActiveOrIntro) MusicMood.BOSS_BATTLE else MusicMood.CITY_CHASE,
             level = nextLevel,
             isCaroClose = caroDraining
         )
@@ -1666,7 +2907,9 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                     homeRechargeMode = HomeRechargeMode.NONE,
                     homeCaroSuspicion = 0f,
                     homeEnergyGained = 0f,
-                    homeBustedByCaro = false
+                    homeBustedByCaro = false,
+                    activeVehicleState = ActiveVehicleRuntimeState(),
+                    vehicleCooldowns = nextVehicleCooldowns
                 )
             }
             syncMusicMood()
@@ -1710,10 +2953,10 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                         achievements = updatedAch
                     )
                 }
-                speakReaction(FamilyCharacter.CARO, VoiceReactionEvent.GAME_OVER, forceImmediate = true)
+                speakChaserReaction(chaser, VoiceReactionEvent.GAME_OVER, forceImmediate = true)
             } else {
                 audioEngine.playSfx(SfxType.CAUGHT_BY_CARO)
-                val chore = LevelCatalog.chores.random()
+                val chore = chaser.groundedActivities.random()
                 _uiState.update { current ->
                     current.copy(
                         phase = GamePhase.GROUNDED_CHORE,
@@ -1734,7 +2977,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                         toasts = emptyList()
                     )
                 }
-                speakReaction(FamilyCharacter.CARO, VoiceReactionEvent.CAUGHT_BY_CARO, forceImmediate = true)
+                speakChaserReaction(chaser, VoiceReactionEvent.CAUGHT_BY_CARO, forceImmediate = true)
             }
             syncMusicMood()
             return
@@ -1754,6 +2997,12 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 caroLane = nextCaroLane,
                 caroVisualLane = newCaroVisualLane,
                 caroQuote = nextCaroQuote,
+                chaserEntranceProgress = nextChaserEntrance,
+                chaserFrustratedSec = nextChaserFrustrated,
+                chaserSurgeSec = nextChaserSurge,
+                playerHitReactionSec = nextPlayerHit,
+                playerCelebrateSec = nextPlayerCelebrate,
+                playerDodgeSec = nextPlayerDodge,
                 playerVisualLane = newVisualLane,
                 playerLaneTilt = newLaneTilt,
                 playerJumpHeight = nextJumpHeight,
@@ -1778,8 +3027,25 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 homeVisitsAvailable = nextHomeVisits,
                 activeWeather = nextWeather,
                 weatherTimeSec = nextWeatherTime,
-                lightningFlash = nextLightning
+                lightningFlash = nextLightning,
+                stageDodgesDone = nextStageDodges,
+                activeChaserAbility = nextChaserAbility,
+                chaserAbilityRemainingSec = nextChaserAbilitySec,
+                runnerAbilityBlockedSec = nextRunnerAbilityBlockedSec,
+                caroNotifications = nextCaroNotifications.takeLast(2),
+                caroMistakeStreak = nextCaroMistakeStreak,
+                activeQuickChallenge = nextQuickChallenge,
+                bossState = nextBossState,
+                activeVehicleState = nextVehicleState,
+                vehicleCooldowns = nextVehicleCooldowns
             )
+        }
+
+        val postTickState = _uiState.value
+        if (postTickState.bossState.phase == BossBattlePhase.ACTIVE && postTickState.bossState.resistanceCurrent <= 0) {
+            finishCampaignStageVictory(postTickState)
+        } else {
+            checkStandardCampaignStageCompletion(postTickState)
         }
     }
 
@@ -1788,7 +3054,9 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         level: Int,
         currentEnergy: Float,
         caroDistance: Float,
-        activeRunner: FamilyCharacter
+        activeRunner: FamilyCharacter,
+        activeChaser: ChaserType,
+        densityMultiplier: Float = 1f
     ) {
         val occupiedTopLanes = entities.filter { it.y < 0.24f }.map { it.lane }.toSet()
         val freeLanes = (0..2).filter { it !in occupiedTopLanes }.shuffled()
@@ -1797,12 +3065,13 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         val primaryLane = freeLanes.first()
         val roll = Random.nextFloat()
 
-        val obstacleChance = (0.19f + (level - 1) * 0.042f).coerceAtMost(0.38f)
+        val obstacleChance = ((0.19f + (level - 1) * 0.042f) * densityMultiplier).coerceAtMost(0.46f)
         val homePortalChance = if (currentEnergy < 58f) 0.10f else 0.04f
-        // Power-ups spawn slightly more often when Caro is pressing close!
+        // Power-ups spawn slightly more often when the chaser is pressing close!
         val powerUpBoost = if (caroDistance < 48f) 0.05f else 0f
         val speedBoostChance = 0.065f + powerUpBoost
         val shieldChance = 0.065f + powerUpBoost
+        val hydrationChance = if (activeChaser == ChaserType.LA_NUTRIOLOGA) 0.105f else 0f
 
         var cursor = homePortalChance
         val primaryEntity = when {
@@ -1830,6 +3099,19 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 height = 0.09f,
                 label = "Escudo"
             )
+            hydrationChance > 0f && roll < (cursor + hydrationChance).also { cursor = it } -> {
+                val isApple = Random.nextFloat() < 0.38f
+                RoadEntity(
+                    id = nextEntityId++,
+                    type = EntityType.HYDRATION_PICKUP,
+                    lane = primaryLane,
+                    y = 0.02f,
+                    height = 0.09f,
+                    label = if (isApple) "Fruta Fresca" else "Hidratación",
+                    obstacleTheme = ObstacleTheme.NUTRITION_FITNESS,
+                    obstacleEmoji = if (isApple) "🍏" else "💧"
+                )
+            }
             roll < (cursor + 0.20f).also { cursor = it } -> RoadEntity(
                 id = nextEntityId++,
                 type = EntityType.WIFI_ZONE,
@@ -1840,19 +3122,18 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             )
             roll < (cursor + obstacleChance).also { cursor = it } -> {
                 val isHigh = Random.nextFloat() < 0.45f
-                val obstacleLabels = if (isHigh) {
-                    listOf("¡Modo Avión!", "¡A Estudiar!", "¡Sin WiFi Alto!")
-                } else {
-                    listOf("¡Sin Pantallas!", "¡Escoba!", "¡A Ordenar!")
-                }
+                val spec = if (isHigh) activeChaser.highObstacles.random() else activeChaser.lowObstacles.random()
                 RoadEntity(
                     id = nextEntityId++,
                     type = EntityType.CHORE_OBSTACLE,
                     lane = primaryLane,
                     y = 0.02f,
                     height = 0.09f,
-                    label = obstacleLabels.random(),
-                    isHighObstacle = isHigh
+                    label = spec.label,
+                    isHighObstacle = spec.isHighObstacle,
+                    obstacleTheme = spec.theme,
+                    obstacleEmoji = spec.emoji,
+                    chaserSurgeMeters = spec.chaserSurgeMeters
                 )
             }
             roll < (cursor + 0.05f).also { cursor = it } -> RoadEntity(
@@ -1902,22 +3183,35 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 EntityType.PHONE
             }
-            val secondaryIsHigh = secondaryType == EntityType.CHORE_OBSTACLE && Random.nextFloat() < 0.45f
-            entities.add(
-                RoadEntity(
-                    id = nextEntityId++,
-                    type = secondaryType,
-                    lane = secondLane,
-                    y = 0.02f,
-                    height = 0.085f,
-                    label = when {
-                        secondaryType != EntityType.CHORE_OBSTACLE -> "Celular"
-                        secondaryIsHigh -> "¡Modo Avión!"
-                        else -> "¡Sin Pantallas!"
-                    },
-                    isHighObstacle = secondaryIsHigh
+            if (secondaryType == EntityType.CHORE_OBSTACLE) {
+                val isHigh = Random.nextFloat() < 0.45f
+                val spec = if (isHigh) activeChaser.highObstacles.random() else activeChaser.lowObstacles.random()
+                entities.add(
+                    RoadEntity(
+                        id = nextEntityId++,
+                        type = EntityType.CHORE_OBSTACLE,
+                        lane = secondLane,
+                        y = 0.02f,
+                        height = 0.085f,
+                        label = spec.label,
+                        isHighObstacle = spec.isHighObstacle,
+                        obstacleTheme = spec.theme,
+                        obstacleEmoji = spec.emoji,
+                        chaserSurgeMeters = spec.chaserSurgeMeters
+                    )
                 )
-            )
+            } else {
+                entities.add(
+                    RoadEntity(
+                        id = nextEntityId++,
+                        type = EntityType.PHONE,
+                        lane = secondLane,
+                        y = 0.02f,
+                        height = 0.085f,
+                        label = "Celular"
+                    )
+                )
+            }
         }
     }
 }

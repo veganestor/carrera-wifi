@@ -676,6 +676,152 @@ fun DrawScope.drawRealisticSuburbanLot3D(
         center = Offset(treeCanopyCenter.x - canopyR * 0.24f, treeCanopyCenter.y - canopyR * 0.42f)
     )
 
+    // 9B. Parked 3D Suburban Car in alternating driveways + Curbside Street Signs & Fire Hydrants
+    val lotPropType = Math.floorMod(variant, 3)
+    if (lotPropType == 1 && depthFront > 0.10f) {
+        val carZ0 = (driveZ0 + 0.002f).coerceAtMost(1.15f)
+        val carZ1 = (driveZ1 - 0.002f).coerceAtMost(1.16f)
+        val carInnerOff = 0.08f
+        val carOuterOff = 0.44f
+        val carBodyH = 0.23f
+        val carRoofH = 0.39f
+        val carBaseColor = when (Math.floorMod(variant, 4)) {
+            0 -> Color(0xFFD84339) // Cherry Red sedan
+            1 -> Color(0xFF2B6CB0) // Cobalt Blue hatchback
+            2 -> Color(0xFF2F855A) // Forest Green SUV
+            else -> Color(0xFFE2E8F0) // Silver Pearl family car
+        }
+        val carPaint = blendWith(darken(carBaseColor, ambientDim), skyHazeColor, fogFactor * 0.50f)
+        val carRoofPaint = darken(carPaint, 0.88f)
+        val carGlass = blendWith(
+            if (windowsLit) Color(0xFF334155) else Color(0xFF5B87A8),
+            skyHazeColor,
+            fogFactor * 0.40f
+        )
+
+        // Cast ground shadow beneath car
+        drawQuad(
+            pt(carZ0 - 0.004f, carInnerOff - 0.04f, 0f),
+            pt(carZ0 - 0.004f, carOuterOff + 0.04f, 0f),
+            pt(carZ1 + 0.006f, carOuterOff + 0.04f, 0f),
+            pt(carZ1 + 0.006f, carInnerOff - 0.04f, 0f),
+            Color.Black.copy(alpha = 0.30f * (1f - fogFactor))
+        )
+        // Car side facing the street (receding body)
+        drawQuad(
+            pt(carZ0, carInnerOff, 0.05f),
+            pt(carZ1, carInnerOff, 0.05f),
+            pt(carZ1, carInnerOff, carBodyH),
+            pt(carZ0, carInnerOff, carBodyH),
+            darken(carPaint, 0.86f)
+        )
+        // Near-facing car bumper / hood / front-end
+        drawQuad(
+            pt(carZ1, carInnerOff, 0.05f),
+            pt(carZ1, carOuterOff, 0.05f),
+            pt(carZ1, carOuterOff, carBodyH),
+            pt(carZ1, carInnerOff, carBodyH),
+            carPaint
+        )
+        // Roof & cabin greenhouse
+        drawQuad(
+            pt(carZ1, carInnerOff + 0.05f, carBodyH),
+            pt(carZ1, carOuterOff - 0.05f, carBodyH),
+            pt(carZ1, carOuterOff - 0.08f, carRoofH),
+            pt(carZ1, carInnerOff + 0.08f, carRoofH),
+            carRoofPaint
+        )
+        // Windshield glass
+        drawQuad(
+            pt(carZ1, carInnerOff + 0.08f, carBodyH + 0.02f),
+            pt(carZ1, carOuterOff - 0.08f, carBodyH + 0.02f),
+            pt(carZ1, carOuterOff - 0.10f, carRoofH - 0.02f),
+            pt(carZ1, carInnerOff + 0.10f, carRoofH - 0.02f),
+            carGlass
+        )
+        // Wheels with alloy hubcaps
+        val wheelR = (5.2f * scale).coerceAtLeast(1.8f)
+        val wheelL = pt(carZ1, carInnerOff + 0.04f, 0.05f)
+        val wheelRPos = pt(carZ1, carOuterOff - 0.04f, 0.05f)
+        drawCircle(Color(0xFF1A202C), radius = wheelR, center = wheelL)
+        drawCircle(Color(0xFFCBD5E1), radius = wheelR * 0.45f, center = wheelL)
+        drawCircle(Color(0xFF1A202C), radius = wheelR, center = wheelRPos)
+        drawCircle(Color(0xFFCBD5E1), radius = wheelR * 0.45f, center = wheelRPos)
+
+        // Headlights / Taillights (glow at dusk/night!)
+        val lampColor = if (isLeft) Color(0xFFFFF59D) else Color(0xFFFF5252)
+        val hl1 = pt(carZ1, carInnerOff + 0.06f, 0.13f)
+        val hl2 = pt(carZ1, carOuterOff - 0.06f, 0.13f)
+        val lampR = (2.8f * scale).coerceAtLeast(1.0f)
+        drawCircle(lampColor, radius = lampR, center = hl1)
+        drawCircle(lampColor, radius = lampR, center = hl2)
+        if (streetLightsAlpha > 0.25f) {
+            val haloR = (14f * scale).coerceAtLeast(3f)
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(lampColor.copy(alpha = 0.42f * streetLightsAlpha), Color.Transparent),
+                    center = hl1,
+                    radius = haloR
+                ),
+                radius = haloR,
+                center = hl1
+            )
+        }
+    } else if (lotPropType == 0 && depthFront > 0.14f) {
+        // Neighborhood street / speed-limit sign near the curb
+        val signZ = (zBack + zSpan * 0.12f).coerceIn(0.05f, 1.15f)
+        val signBot = pt(signZ, -0.02f, 0f)
+        val signTop = pt(signZ, -0.02f, 0.54f)
+        drawLine(
+            color = blendWith(Color(0xFF64748B), skyHazeColor, fogFactor * 0.45f),
+            start = signBot,
+            end = signTop,
+            strokeWidth = (2.4f * scale).coerceAtLeast(0.9f)
+        )
+        val signW = (13f * scale).coerceAtLeast(3.5f)
+        val signH = (13f * scale).coerceAtLeast(3.5f)
+        val isWarning = Math.floorMod(variant, 2) == 0
+        if (isWarning) {
+            // Yellow diamond crosswalk / neighborhood sign
+            val diamond = Path().apply {
+                moveTo(signTop.x, signTop.y - signH * 0.68f)
+                lineTo(signTop.x + signW * 0.68f, signTop.y)
+                lineTo(signTop.x, signTop.y + signH * 0.68f)
+                lineTo(signTop.x - signW * 0.68f, signTop.y)
+                close()
+            }
+            drawPath(diamond, color = blendWith(Color(0xFFFFCA28), skyHazeColor, fogFactor * 0.4f))
+            drawPath(diamond, color = Color(0xFF1E293B), style = Stroke(width = (1.3f * scale).coerceAtLeast(0.7f)))
+        } else {
+            // Classic WiFi / Neighborhood blue-white rectangular street sign
+            drawRect(
+                color = blendWith(Color(0xFF1565C0), skyHazeColor, fogFactor * 0.4f),
+                topLeft = Offset(signTop.x - signW * 0.65f, signTop.y - signH * 0.45f),
+                size = Size(signW * 1.3f, signH * 0.9f)
+            )
+            drawRect(
+                color = Color.White,
+                topLeft = Offset(signTop.x - signW * 0.65f, signTop.y - signH * 0.45f),
+                size = Size(signW * 1.3f, signH * 0.9f),
+                style = Stroke(width = (1.2f * scale).coerceAtLeast(0.7f))
+            )
+        }
+    } else if (lotPropType == 2 && depthFront > 0.16f) {
+        // Classic bright red suburban fire hydrant on sidewalk edge
+        val hydZ = (zBack + zSpan * 0.78f).coerceIn(0.06f, 1.15f)
+        val hydBase = pt(hydZ, -0.02f, 0f)
+        val hydTop = pt(hydZ, -0.02f, 0.20f)
+        val hydRed = blendWith(darken(Color(0xFFD32F2F), ambientDim), skyHazeColor, fogFactor * 0.45f)
+        drawLine(hydRed, hydBase, hydTop, strokeWidth = (6.8f * scale).coerceAtLeast(2.2f), cap = StrokeCap.Round)
+        drawCircle(blendWith(Color(0xFFFFCDD2), skyHazeColor, fogFactor * 0.45f), radius = (3.6f * scale).coerceAtLeast(1.2f), center = hydTop)
+        drawLine(
+            color = Color(0xFFE2E8F0),
+            start = Offset(hydTop.x - 4.6f * scale, hydTop.y + 3.2f * scale),
+            end = Offset(hydTop.x + 4.6f * scale, hydTop.y + 3.2f * scale),
+            strokeWidth = (2.0f * scale).coerceAtLeast(0.9f)
+        )
+    }
+
     // 10. Tall Curved Suburban Streetlamp on alternating lots with realistic road light cone!
     if (Math.floorMod(variant, 2) == 0) {
         val lampZ = zFront
@@ -712,3 +858,80 @@ fun DrawScope.drawRealisticSuburbanLot3D(
         )
     }
 }
+
+/**
+ * Renders dynamic radial speed streaks along the screen edges during Turbo/Coffee Boost/intense chases
+ * plus subtle floating atmospheric pollen motes (day/sunset) or golden fireflies (night).
+ */
+fun DrawScope.drawSpeedLinesAndAmbientMotes(
+    timeSec: Float,
+    speedIntensity: Float,
+    nightFactor: Float,
+    sunsetFactor: Float,
+    accentColor: Color
+) {
+    val w = size.width
+    val h = size.height
+    if (w < 1f || h < 1f) return
+
+    // 1. Dynamic radial cartoon speed lines on peripheral edges
+    val clampedSpeed = speedIntensity.coerceIn(0f, 1f)
+    if (clampedSpeed > 0.08f) {
+        val vanishX = w * 0.5f
+        val vanishY = h * Perspective3D.HORIZON_FRAC
+        val lineCount = 14
+        for (i in 0 until lineCount) {
+            val isLeft = i % 2 == 0
+            val phase = (timeSec * (5.2f + (i % 4) * 1.3f) + i * 0.37f) % 1f
+            val angleSpread = ((i / 2).toFloat() / (lineCount / 2)) * 0.72f + 0.14f
+            val edgeX = if (isLeft) w * (0.02f + (1f - angleSpread) * 0.14f) else w * (0.98f - (1f - angleSpread) * 0.14f)
+            val edgeY = h * (0.18f + angleSpread * 0.72f)
+            val dirX = edgeX - vanishX
+            val dirY = edgeY - vanishY
+            val startT = (0.48f + phase * 0.36f).coerceIn(0.45f, 0.92f)
+            val endT = (startT + 0.18f + clampedSpeed * 0.14f).coerceAtMost(1.12f)
+            val alpha = (clampedSpeed * 0.42f * (1f - phase * 0.45f)).coerceIn(0f, 0.5f)
+            val streakColor = if (i % 3 == 0) accentColor.copy(alpha = alpha) else Color.White.copy(alpha = alpha * 0.85f)
+            drawLine(
+                color = streakColor,
+                start = Offset(vanishX + dirX * startT, vanishY + dirY * startT),
+                end = Offset(vanishX + dirX * endT, vanishY + dirY * endT),
+                strokeWidth = (1.6f + clampedSpeed * 2.4f),
+                cap = StrokeCap.Round
+            )
+        }
+    }
+
+    // 2. Floating sunlit pollen motes (day/sunset) or twinkling warm fireflies (night)
+    val moteCount = if (nightFactor > 0.35f) 14 else 9
+    val moteBaseColor = when {
+        nightFactor > 0.35f -> Color(0xFFFFEB3B)
+        sunsetFactor > 0.30f -> Color(0xFFFFD180)
+        else -> Color(0xFFFFFFFF)
+    }
+    for (m in 0 until moteCount) {
+        val seed = m * 1.731f
+        val mx = ((kotlin.math.sin(timeSec * (0.35f + (m % 3) * 0.12f) + seed * 3.1f) * 0.46f + 0.5f) * w)
+        val my = ((kotlin.math.cos(timeSec * (0.28f + (m % 4) * 0.09f) + seed * 2.3f) * 0.32f + 0.42f) * h)
+        val twinkle = (0.45f + 0.55f * kotlin.math.sin(timeSec * 3.2f + seed * 5f)).coerceIn(0.15f, 1f)
+        val baseR = if (nightFactor > 0.35f) 2.8f + (m % 3) * 0.9f else 2.0f + (m % 2) * 0.8f
+        if (nightFactor > 0.35f) {
+            val glowR = (baseR * 3.8f).coerceAtLeast(3f)
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(moteBaseColor.copy(alpha = 0.48f * twinkle), Color.Transparent),
+                    center = Offset(mx, my),
+                    radius = glowR
+                ),
+                radius = glowR,
+                center = Offset(mx, my)
+            )
+        }
+        drawCircle(
+            color = moteBaseColor.copy(alpha = (if (nightFactor > 0.35f) 0.85f else 0.36f) * twinkle),
+            radius = baseR,
+            center = Offset(mx, my)
+        )
+    }
+}
+

@@ -19,6 +19,7 @@ import kotlin.random.Random
 enum class MusicMood {
     LOBBY_HOME,
     CITY_CHASE,
+    BOSS_BATTLE,
     GROUNDED_CHORE,
     GAME_OVER
 }
@@ -49,7 +50,26 @@ enum class SfxType {
     ABILITY_COFFEE,
     ABILITY_READY,
     JUMP,
-    SLIDE
+    SLIDE,
+    CHASER_APPEAR,
+    HYDRATION_PICKUP,
+    SCHOOL_OBSTACLE,
+    ESCAPE_CHEER,
+    CHASER_ABILITY,
+    BOSS_INTRO,
+    BOSS_HIT,
+    BOSS_VICTORY,
+    QUIZ_CORRECT,
+    QUIZ_WRONG,
+    CARO_NOTIFICATION,
+    VEHICLE_SCOOTER_START,
+    VEHICLE_BIKE_START,
+    VEHICLE_CAR_START,
+    VEHICLE_DISMOUNT,
+    VEHICLE_ARMOR_SMASH,
+    VEHICLE_ENERGY_RECOVER,
+    VEHICLE_UPGRADE,
+    VEHICLE_READY
 }
 
 private data class SfxVoice(
@@ -186,6 +206,26 @@ class GameAudioEngine {
     )
     private val gameOverLead = intArrayOf(
         69, -1, 67, -1,  65, -1, 64, -1,  60, -1, 64, -1,  62, -1, -1, -1
+    )
+
+    // High-Energy Final Boss Showdown Groove (D minor heroic urgency)
+    private val bossBass = intArrayOf(
+        38, 38, 45, 38,  41, 41, 48, 41,  43, 43, 50, 43,  45, 43, 41, 40,
+        38, 41, 45, 50,  46, 46, 53, 46,  45, 45, 52, 45,  43, 45, 48, 50
+    )
+    private val bossLead = intArrayOf(
+        74, -1, 77, 81,  81, 79, 77, 74,  76, 79, 82, 81,  79, 77, 76, 73,
+        74, 77, 81, 86,  84, 81, 79, -1,  81, 79, 77, 76,  74, 77, 81, 86
+    )
+    private val bossChords = arrayOf(
+        intArrayOf(50, 53, 57), // Dm
+        intArrayOf(53, 57, 60), // F
+        intArrayOf(55, 58, 62), // Gm
+        intArrayOf(57, 61, 64), // A
+        intArrayOf(50, 53, 57), // Dm
+        intArrayOf(58, 62, 65), // Bb
+        intArrayOf(57, 61, 64), // A
+        intArrayOf(55, 58, 62)  // Gm
     )
 
     fun setSfxEnabled(enabled: Boolean) {
@@ -481,6 +521,138 @@ class GameAudioEngine {
                     note(420.0 * p, 170.0 * p, 120, 0.26, WaveType.TRIANGLE, noiseAmount = 0.22)
                 )
             )
+            SfxType.CHASER_APPEAR -> SfxVoice(
+                listOf(
+                    note(330.0, 440.0, 75, 0.34, WaveType.SQUARE_SOFT),
+                    note(440.0, 587.0, 85, 0.36, WaveType.TRIANGLE),
+                    note(659.0, 784.0, 120, 0.38, WaveType.BELL)
+                )
+            )
+            SfxType.HYDRATION_PICKUP -> SfxVoice(
+                listOf(
+                    note(520.0 * p, 780.0 * p, 55, 0.30, WaveType.SINE),
+                    note(780.0 * p, 1180.0 * p, 75, 0.34, WaveType.BELL),
+                    note(1180.0 * p, 1480.0 * p, 85, 0.32, WaveType.SINE)
+                )
+            )
+            SfxType.SCHOOL_OBSTACLE -> SfxVoice(
+                listOf(
+                    note(390.0, 210.0, 85, 0.38, WaveType.SQUARE_SOFT, noiseAmount = 0.28),
+                    note(240.0, 140.0, 110, 0.34, WaveType.TRIANGLE, noiseAmount = 0.16)
+                )
+            )
+            SfxType.ESCAPE_CHEER -> SfxVoice(
+                listOf(
+                    note(659.0 * p, 784.0 * p, 52, 0.30, WaveType.BELL),
+                    note(880.0 * p, 1175.0 * p, 88, 0.34, WaveType.BELL)
+                )
+            )
+            SfxType.CHASER_ABILITY -> SfxVoice(
+                listOf(
+                    note(440.0 * p, 587.0 * p, 80, 0.36, WaveType.SQUARE_SOFT, noiseAmount = 0.08),
+                    note(587.0 * p, 880.0 * p, 95, 0.38, WaveType.TRIANGLE),
+                    note(880.0 * p, 659.0 * p, 110, 0.34, WaveType.BELL)
+                )
+            )
+            SfxType.BOSS_INTRO -> SfxVoice(
+                listOf(
+                    note(220.0, 294.0, 120, 0.42, WaveType.SQUARE_SOFT, noiseAmount = 0.10),
+                    note(294.0, 349.0, 120, 0.42, WaveType.SQUARE_SOFT),
+                    note(349.0, 440.0, 130, 0.44, WaveType.TRIANGLE),
+                    note(587.0, 880.0, 210, 0.46, WaveType.BELL)
+                )
+            )
+            SfxType.BOSS_HIT -> SfxVoice(
+                listOf(
+                    note(523.0 * p, 784.0 * p, 60, 0.36, WaveType.TRIANGLE, noiseAmount = 0.12),
+                    note(784.0 * p, 1175.0 * p, 90, 0.38, WaveType.BELL)
+                )
+            )
+            SfxType.BOSS_VICTORY -> SfxVoice(
+                listOf(
+                    note(523.0, 523.0, 70, 0.36, WaveType.BELL),
+                    note(659.0, 659.0, 70, 0.38, WaveType.BELL),
+                    note(784.0, 784.0, 75, 0.40, WaveType.BELL),
+                    note(1046.0, 1046.0, 95, 0.42, WaveType.BELL),
+                    note(1318.0, 1568.0, 220, 0.44, WaveType.BELL)
+                )
+            )
+            SfxType.QUIZ_CORRECT -> SfxVoice(
+                listOf(
+                    note(659.0, 880.0, 65, 0.34, WaveType.BELL),
+                    note(880.0, 1318.0, 115, 0.38, WaveType.BELL)
+                )
+            )
+            SfxType.QUIZ_WRONG -> SfxVoice(
+                listOf(
+                    note(310.0, 220.0, 95, 0.36, WaveType.SQUARE_SOFT, noiseAmount = 0.14),
+                    note(220.0, 165.0, 135, 0.36, WaveType.SQUARE_SOFT)
+                )
+            )
+            SfxType.CARO_NOTIFICATION -> SfxVoice(
+                listOf(
+                    note(880.0, 1175.0, 46, 0.32, WaveType.BELL),
+                    note(1175.0, 1568.0, 62, 0.34, WaveType.BELL)
+                )
+            )
+            SfxType.VEHICLE_SCOOTER_START -> SfxVoice(
+                // Electric motor ascending whirr + futuristic zap
+                listOf(
+                    note(260.0, 620.0, 85, 0.32, WaveType.TRIANGLE, noiseAmount = 0.06),
+                    note(620.0, 1280.0, 115, 0.36, WaveType.SINE, noiseAmount = 0.04),
+                    note(1280.0, 1520.0, 75, 0.28, WaveType.BELL)
+                )
+            )
+            SfxType.VEHICLE_BIKE_START -> SfxVoice(
+                // Cheerful twin bicycle bell ring-ding + pedal click
+                listOf(
+                    note(1318.0, 1340.0, 62, 0.34, WaveType.BELL),
+                    note(1568.0, 1568.0, 110, 0.36, WaveType.BELL),
+                    note(420.0, 560.0, 55, 0.22, WaveType.TRIANGLE, noiseAmount = 0.08)
+                )
+            )
+            SfxType.VEHICLE_CAR_START -> SfxVoice(
+                // Punchy compact car ignition & engine rev
+                listOf(
+                    note(95.0, 145.0, 95, 0.42, WaveType.SQUARE_SOFT, noiseAmount = 0.20),
+                    note(145.0, 255.0, 125, 0.40, WaveType.SQUARE_SOFT, noiseAmount = 0.16),
+                    note(255.0, 185.0, 95, 0.34, WaveType.TRIANGLE, noiseAmount = 0.10)
+                )
+            )
+            SfxType.VEHICLE_DISMOUNT -> SfxVoice(
+                // Smooth hydraulic power-down / dismount
+                listOf(
+                    note(640.0, 340.0, 75, 0.28, WaveType.TRIANGLE),
+                    note(340.0, 210.0, 85, 0.24, WaveType.SINE)
+                )
+            )
+            SfxType.VEHICLE_ARMOR_SMASH -> SfxVoice(
+                // Metallic cartoon bumper smash through minor obstacle
+                listOf(
+                    note(220.0, 110.0, 70, 0.42, WaveType.SQUARE_SOFT, noiseAmount = 0.28),
+                    note(520.0, 880.0, 90, 0.32, WaveType.BELL)
+                )
+            )
+            SfxType.VEHICLE_ENERGY_RECOVER -> SfxVoice(
+                // Crisp bicycle energy-gain chime
+                listOf(
+                    note(740.0, 988.0, 52, 0.28, WaveType.BELL),
+                    note(988.0, 1318.0, 76, 0.32, WaveType.BELL)
+                )
+            )
+            SfxType.VEHICLE_UPGRADE -> SfxVoice(
+                // Garage wrench + victory chord
+                listOf(
+                    note(523.0, 659.0, 55, 0.32, WaveType.TRIANGLE),
+                    note(784.0, 1046.0, 105, 0.38, WaveType.BELL)
+                )
+            )
+            SfxType.VEHICLE_READY -> SfxVoice(
+                listOf(
+                    note(659.0, 880.0, 52, 0.24, WaveType.BELL),
+                    note(880.0, 1175.0, 68, 0.26, WaveType.BELL)
+                )
+            )
         }
         pendingVoices.offer(voice)
         ensureRunning()
@@ -578,6 +750,7 @@ class GameAudioEngine {
                     val bpm = when (currentMood) {
                         MusicMood.LOBBY_HOME -> 102.0
                         MusicMood.CITY_CHASE -> 128.0 * speedScale + if (caroTense) 9.0 else 0.0
+                        MusicMood.BOSS_BATTLE -> 144.0 * speedScale + if (caroTense) 10.0 else 0.0
                         MusicMood.GROUNDED_CHORE -> 118.0
                         MusicMood.GAME_OVER -> 88.0
                     }
@@ -603,6 +776,7 @@ class GameAudioEngine {
                             val bassMidi = when (currentMood) {
                                 MusicMood.LOBBY_HOME -> cozyBass[idx32]
                                 MusicMood.CITY_CHASE -> chaseBass[idx32]
+                                MusicMood.BOSS_BATTLE -> bossBass[idx32]
                                 MusicMood.GROUNDED_CHORE -> choreBass[idx32]
                                 MusicMood.GAME_OVER -> gameOverBass[idx16]
                             }
@@ -612,12 +786,17 @@ class GameAudioEngine {
                                     val base = chaseLead[idx32]
                                     if (base > 0 && caroTense && idx32 % 4 == 3) base + 2 else base
                                 }
+                                MusicMood.BOSS_BATTLE -> {
+                                    val base = bossLead[idx32]
+                                    if (base > 0 && caroTense && idx32 % 2 == 1) base + 1 else base
+                                }
                                 MusicMood.GROUNDED_CHORE -> choreLead[idx32]
                                 MusicMood.GAME_OVER -> gameOverLead[idx16]
                             }
                             val chord = when (currentMood) {
                                 MusicMood.LOBBY_HOME -> cozyChords[bar8]
                                 MusicMood.CITY_CHASE -> chaseChords[bar8]
+                                MusicMood.BOSS_BATTLE -> bossChords[bar8]
                                 MusicMood.GROUNDED_CHORE -> chaseChords[bar8 % 4]
                                 MusicMood.GAME_OVER -> cozyChords[idx16 / 4]
                             }
@@ -634,7 +813,7 @@ class GameAudioEngine {
                             }
 
                             // Rhodes-like Electric Piano Chords
-                            val playChord = (idx32 % 4 == 0) || (currentMood == MusicMood.CITY_CHASE && idx32 % 4 == 2)
+                            val playChord = (idx32 % 4 == 0) || ((currentMood == MusicMood.CITY_CHASE || currentMood == MusicMood.BOSS_BATTLE) && idx32 % 4 == 2)
                             if (playChord) {
                                 val env = attack * exp(-3.8 * normT)
                                 var cSum = 0.0
@@ -654,13 +833,14 @@ class GameAudioEngine {
                                 if (leadPhase > 2.0 * PI) leadPhase -= 2.0 * PI
                                 val env = attack * exp(-4.6 * normT)
                                 val tone = sin(leadPhase) * 0.74 + sin(leadPhase * 2.0) * 0.18 + sin(leadPhase * 3.0) * 0.08
-                                val vol = if (currentMood == MusicMood.CITY_CHASE) 0.21 else 0.15
+                                val vol = if (currentMood == MusicMood.CITY_CHASE || currentMood == MusicMood.BOSS_BATTLE) 0.22 else 0.15
                                 musicSample += tone * env * vol
                             }
 
                             // Soft Kick & Snare/Shaker Drums
                             val hasKick = when (currentMood) {
                                 MusicMood.CITY_CHASE -> idx32 % 4 == 0 || (caroTense && idx32 % 4 == 2)
+                                MusicMood.BOSS_BATTLE -> idx32 % 2 == 0
                                 MusicMood.LOBBY_HOME -> idx32 % 8 == 0
                                 MusicMood.GROUNDED_CHORE -> idx32 % 4 == 0
                                 MusicMood.GAME_OVER -> false
@@ -671,7 +851,8 @@ class GameAudioEngine {
                                 musicSample += sin(2.0 * PI * kickFreq * stepT) * kickEnv * 0.24
                             }
 
-                            val hasSnare = currentMood == MusicMood.CITY_CHASE && idx32 % 8 == 4
+                            val hasSnare = (currentMood == MusicMood.CITY_CHASE && idx32 % 8 == 4) ||
+                                (currentMood == MusicMood.BOSS_BATTLE && idx32 % 4 == 2)
                             if (hasSnare && stepT < 0.065) {
                                 val snareEnv = exp(-48.0 * stepT)
                                 musicSample += ((rng.nextDouble() * 2.0 - 1.0) * 0.7 + sin(2.0 * PI * 195.0 * stepT) * 0.3) * snareEnv * 0.14
@@ -679,6 +860,7 @@ class GameAudioEngine {
 
                             val hasHat = when (currentMood) {
                                 MusicMood.CITY_CHASE -> idx32 % 2 == 1 || caroTense
+                                MusicMood.BOSS_BATTLE -> true
                                 MusicMood.LOBBY_HOME -> idx32 % 4 == 2
                                 MusicMood.GROUNDED_CHORE -> idx32 % 2 == 1
                                 MusicMood.GAME_OVER -> false

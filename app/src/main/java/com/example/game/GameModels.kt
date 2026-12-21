@@ -15,6 +15,8 @@ enum class FamilyCharacter(
     val bio: String,
     val perkLabel: String,
     @DrawableRes val imageRes: Int,
+    @DrawableRes val spriteSheetRes: Int,
+    @DrawableRes val rearSpriteSheetRes: Int,
     val accentColor: Color,
     val isPlayableRunner: Boolean,
     val phoneScoreMultiplier: Float = 1f,
@@ -26,7 +28,9 @@ enum class FamilyCharacter(
         roleLabel = "Hija Mayor",
         bio = "Experta encontrando señal 5G y celulares por todo el barrio.",
         perkLabel = "+25% puntos por celular",
-        imageRes = R.drawable.char_giuly,
+        imageRes = R.drawable.img_portrait_giuly_3d,
+        spriteSheetRes = R.drawable.img_edit_giuly_3d_1797862288805,
+        rearSpriteSheetRes = R.drawable.img_rear_giuly_complete_3d,
         accentColor = SunsetCoral,
         isPlayableRunner = true,
         phoneScoreMultiplier = 1.25f,
@@ -38,7 +42,9 @@ enum class FamilyCharacter(
         roleLabel = "Hija Menor",
         bio = "Súper ágil y maestra de recargar energía en la cama o viendo tele.",
         perkLabel = "+40% recarga en Cama y TV",
-        imageRes = R.drawable.char_ludma,
+        imageRes = R.drawable.img_portrait_ludma_3d,
+        spriteSheetRes = R.drawable.img_front_ludma_3d_1797861570507,
+        rearSpriteSheetRes = R.drawable.img_rear_ludma_3d_1797863021323,
         accentColor = LimeLudma,
         isPlayableRunner = true,
         phoneScoreMultiplier = 1.05f,
@@ -50,7 +56,9 @@ enum class FamilyCharacter(
         roleLabel = "El Padre",
         bio = "Acompaña a sus hijas en la fuga y aguanta mejor los retos de Caro.",
         perkLabel = "-30% desgaste cerca de Caro",
-        imageRes = R.drawable.char_nestor,
+        imageRes = R.drawable.img_portrait_nestor_3d,
+        spriteSheetRes = R.drawable.img_front_nestor_3d_1797861576803,
+        rearSpriteSheetRes = R.drawable.img_rear2_nestor_3d_1797863070045,
         accentColor = DadBlue,
         isPlayableRunner = true,
         phoneScoreMultiplier = 1.0f,
@@ -62,13 +70,17 @@ enum class FamilyCharacter(
         roleLabel = "La Madre",
         bio = "¡Atenta a todo! Persigue a la familia por los suburbios para sacarlos de las pantallas.",
         perkLabel = "Persigue y manda a hacer tareas",
-        imageRes = R.drawable.char_caro,
+        imageRes = R.drawable.img_portrait_caro_3d,
+        spriteSheetRes = R.drawable.img_front_caro_3d_1797861574512,
+        rearSpriteSheetRes = R.drawable.img_rear_caro_3d_1797863072790,
         accentColor = BerryMom,
         isPlayableRunner = false
     );
 
     companion object {
         val playableRunners: List<FamilyCharacter> = listOf(GIULY, LUDMA, NESTOR)
+        fun playableFromName(name: String?): FamilyCharacter? =
+            playableRunners.firstOrNull { it.name.equals(name, ignoreCase = true) }
     }
 }
 
@@ -80,6 +92,7 @@ enum class GamePhase {
     HOME_RECHARGE,
     GROUNDED_CHORE,
     PAUSED,
+    STAGE_VICTORY,
     GAME_OVER
 }
 
@@ -89,6 +102,7 @@ enum class EntityType {
     WIFI_ZONE,
     DEAD_ZONE,
     CHORE_OBSTACLE,
+    HYDRATION_PICKUP,
     HOME_PORTAL,
     ALLY_BOOST,
     SPEED_BOOST,
@@ -104,7 +118,10 @@ data class RoadEntity(
     val label: String = "",
     val collected: Boolean = false,
     val allyCharacter: FamilyCharacter? = null,
-    val isHighObstacle: Boolean = false
+    val isHighObstacle: Boolean = false,
+    val obstacleTheme: ObstacleTheme = ObstacleTheme.FAMILY_CHORE,
+    val obstacleEmoji: String = "⚠️",
+    val chaserSurgeMeters: Float = 16f
 )
 
 data class FloatingToast(
@@ -278,15 +295,22 @@ data class GameUiState(
     val maxLives: Int = 3,
     val energy: Float = 100f, // 0..100
     val caroDistance: Float = 72f, // 0 (caught!) .. 100 (far behind)
+    val activeChaser: ChaserType = ChaserType.forRunner(FamilyCharacter.GIULY),
+    val chaserEntranceProgress: Float = 1f, // 0f -> 1f dramatic chaser arrival animation
+    val chaserFrustratedSec: Float = 0f, // > 0f when chaser shakes fist/clipboard/folder
+    val chaserSurgeSec: Float = 0f, // > 0f during intensified pursuit burst
     val caroLane: Int = 1,
     val caroVisualLane: Float = 1f,
-    val caroQuote: String = "¡Dejen el celular!",
+    val caroQuote: String = ChaserType.LA_NUTRIOLOGA.chaseQuotes.first(),
     val playerLane: Int = 1,
     val playerVisualLane: Float = 1f,
     val playerLaneTilt: Float = 0f, // -1f..1f leaning into turns
     val playerJumpHeight: Float = 0f, // 0f ground -> ~0.48f peak leap
     val playerJumpVelocity: Float = 0f,
     val playerSlideSec: Float = 0f, // > 0f while ducking/sliding
+    val playerHitReactionSec: Float = 0f, // > 0f stumble/wince recoil on obstacle hit
+    val playerCelebrateSec: Float = 0f, // > 0f triumphant celebration on clean escape/level-up
+    val playerDodgeSec: Float = 0f, // > 0f crisp agile weave boost after dodging obstacle
     val gestureHintSec: Float = 0f, // brief startup gesture guide
     val runAnimPhase: Float = 0f, // radians for continuous limb animation
     val combo: Int = 0,
@@ -340,11 +364,50 @@ data class GameUiState(
     val musicEnabled: Boolean = true,
     val voicesEnabled: Boolean = true,
     val activeVoiceBubble: VoiceBubbleState? = null,
-    val isNewRecord: Boolean = false
+    val isNewRecord: Boolean = false,
+    // Universal Chaser Selection, Campaigns, Exclusive Mechanics & Final Bosses
+    val selectedChaser: ChaserType = ChaserType.LA_NUTRIOLOGA,
+    val runMode: GameRunMode = GameRunMode.CAMPAIGN,
+    val selectedCampaignStageByChaser: Map<ChaserType, Int> = ChaserType.entries.associateWith { 1 },
+    val campaignProgressMap: Map<ChaserType, CampaignProgress> = ChaserType.entries.associateWith { CampaignProgress(it) },
+    val activeCampaignStage: CampaignStageSpec? = null,
+    val stageDodgesDone: Int = 0,
+    val stageChallengesSolved: Int = 0,
+    val activeChaserAbility: ChaserSpecialAbility? = null,
+    val chaserAbilityRemainingSec: Float = 0f,
+    val runnerAbilityBlockedSec: Float = 0f,
+    val caroNotifications: List<InGameNotificationPopup> = emptyList(),
+    val caroMistakeStreak: Int = 0,
+    val activeQuickChallenge: QuickChallengeState? = null,
+    val bossState: BossBattleState = BossBattleState(),
+    val stageVictorySummary: StageVictorySummary? = null,
+    // Exclusive Escape Vehicles (coexists with Character Abilities & Universal Chasers)
+    val vehicleUpgrades: Map<EscapeVehicleType, VehicleUpgradeState> = EscapeVehicleType.entries.associateWith { VehicleUpgradeState(it) },
+    val unlockedVehicleSkinIds: Set<String> = setOf(VehicleSkinStyle.CLASSIC.id),
+    val activeVehicleState: ActiveVehicleRuntimeState = ActiveVehicleRuntimeState(),
+    val vehicleCooldowns: Map<EscapeVehicleType, Float> = EscapeVehicleType.entries.associateWith { 0f }
 ) {
     fun loadoutFor(character: FamilyCharacter): CharacterLoadout {
         return characterLoadouts[character] ?: CharacterLoadout()
     }
+
+    fun vehicleUpgradeFor(vehicle: EscapeVehicleType): VehicleUpgradeState {
+        return vehicleUpgrades[vehicle] ?: VehicleUpgradeState(vehicle)
+    }
+
+    fun campaignProgressFor(chaser: ChaserType): CampaignProgress {
+        return campaignProgressMap[chaser] ?: CampaignProgress(chaser)
+    }
+
+    fun selectedStageNumberFor(chaser: ChaserType): Int {
+        return (selectedCampaignStageByChaser[chaser] ?: 1).coerceIn(1, 4)
+    }
+
+    val selectedCampaignStageSpec: CampaignStageSpec
+        get() = CampaignCatalog.stageFor(selectedChaser, selectedStageNumberFor(selectedChaser))
+
+    val isRunnerAbilityBlockedByCaro: Boolean
+        get() = runnerAbilityBlockedSec > 0.05f
 
     val dailyMissionsClaimedCount: Int
         get() = dailyMissions.count { it.claimed }
@@ -371,5 +434,23 @@ data class GameUiState(
         get() = activeAbility != null && activeAbility.owner == selectedRunner && activeAbilityRemainingSec > 0f
 
     val isSelectedAbilityReady: Boolean
-        get() = selectedAbility != null && !isSelectedAbilityActive && selectedAbilityCooldownSec <= 0.05f
+        get() = selectedAbility != null && !isSelectedAbilityActive && selectedAbilityCooldownSec <= 0.05f && !isRunnerAbilityBlockedByCaro
+
+    val selectedVehicle: EscapeVehicleType?
+        get() = EscapeVehicleType.forRunner(selectedRunner)
+
+    val selectedVehicleUpgrades: VehicleUpgradeState?
+        get() = selectedVehicle?.let { vehicleUpgradeFor(it) }
+
+    val selectedVehicleCooldownSec: Float
+        get() = selectedVehicle?.let { vehicleCooldowns[it] ?: 0f } ?: 0f
+
+    val isVehicleRidingOrTransitioning: Boolean
+        get() = activeVehicleState.isActiveOrTransitioning
+
+    val isSelectedVehicleActive: Boolean
+        get() = selectedVehicle != null && activeVehicleState.vehicle == selectedVehicle && activeVehicleState.isActiveOrTransitioning
+
+    val isSelectedVehicleReady: Boolean
+        get() = selectedVehicle != null && !isVehicleRidingOrTransitioning && selectedVehicleCooldownSec <= 0.05f
 }

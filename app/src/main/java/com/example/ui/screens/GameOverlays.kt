@@ -50,6 +50,7 @@ import com.example.R
 import com.example.game.FamilyCharacter
 import com.example.game.GameUiState
 import com.example.ui.components.CharacterAvatar
+import com.example.ui.components.ChaserAvatar
 import com.example.ui.theme.ArcadeIndigo
 import com.example.ui.theme.ArcadeIndigoDark
 import com.example.ui.theme.BerryMom
@@ -310,23 +311,24 @@ fun GameOverScreen(
                     }
                 }
 
-                // Victorious Caro avatar
-                CharacterAvatar(
-                    character = FamilyCharacter.CARO,
+                // Victorious active chaser avatar (Caro, La Nutrióloga, or La Canívare)
+                val chaser = state.activeChaser
+                ChaserAvatar(
+                    chaser = chaser,
                     size = 96.dp,
                     borderWidth = 4.dp,
-                    borderColor = BerryMom,
+                    borderColor = chaser.accentColor,
                     warningGlow = true
                 )
 
                 Text(
-                    text = stringResource(id = R.string.game_over_title),
+                    text = chaser.gameOverTitle,
                     style = MaterialTheme.typography.displaySmall,
                     color = MangoGold,
                     textAlign = TextAlign.Center
                 )
                 Text(
-                    text = stringResource(id = R.string.game_over_subtitle),
+                    text = chaser.gameOverSubtitle,
                     style = MaterialTheme.typography.bodyMedium,
                     color = Color.White.copy(alpha = 0.85f),
                     textAlign = TextAlign.Center

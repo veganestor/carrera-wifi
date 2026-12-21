@@ -32,6 +32,7 @@ import com.example.ui.screens.HomeRechargeScreen
 import com.example.ui.screens.LobbyScreen
 import com.example.ui.screens.MissionsScreen
 import com.example.ui.screens.PauseOverlay
+import com.example.ui.screens.StageVictoryScreen
 import com.example.ui.theme.CarreraWiFiTheme
 
 class MainActivity : ComponentActivity() {
@@ -80,6 +81,10 @@ fun CarreraWiFiApp(viewModel: GameViewModel = viewModel()) {
                 LobbyScreen(
                     state = state,
                     onSelectRunner = viewModel::selectRunner,
+                    onSelectChaser = viewModel::selectChaser,
+                    onSelectRunMode = viewModel::selectRunMode,
+                    onSelectCampaignStage = viewModel::selectCampaignStage,
+                    onStartBossBattle = viewModel::startBossBattle,
                     onSelectWeather = viewModel::selectWeatherPreference,
                     onStartGame = viewModel::startGame,
                     onOpenShop = viewModel::openShop,
@@ -96,7 +101,9 @@ fun CarreraWiFiApp(viewModel: GameViewModel = viewModel()) {
                     onUnlockOrEquipOutfit = viewModel::unlockOrEquipOutfit,
                     onUnlockOrEquipAccessory = viewModel::unlockOrEquipAccessory,
                     onBackToLobby = viewModel::returnToLobby,
-                    onStartGame = viewModel::startGame
+                    onStartGame = viewModel::startGame,
+                    onUpgradeVehicleStat = viewModel::upgradeVehicleStat,
+                    onUnlockOrEquipVehicleSkin = viewModel::unlockOrEquipVehicleSkin
                 )
             }
 
@@ -128,7 +135,9 @@ fun CarreraWiFiApp(viewModel: GameViewModel = viewModel()) {
                         onCycleWeather = viewModel::cycleWeatherMode,
                         onPause = viewModel::pauseGame,
                         onToggleSound = viewModel::toggleSound,
-                        onToggleMusic = viewModel::toggleMusic
+                        onToggleMusic = viewModel::toggleMusic,
+                        onAnswerQuickChallenge = viewModel::answerQuickChallenge,
+                        onActivateOrDismountVehicle = viewModel::activateOrDismountVehicle
                     )
                     if (state.phase == GamePhase.PAUSED) {
                         PauseOverlay(
@@ -189,6 +198,26 @@ fun CarreraWiFiApp(viewModel: GameViewModel = viewModel()) {
                         onPlayAgain = viewModel::startGame,
                         onOpenShop = viewModel::openShop,
                         onOpenMissions = { viewModel.openMissions(startOnAchievements = false) },
+                        onBackToLobby = viewModel::returnToLobby
+                    )
+                    VoiceReactionBubble(
+                        bubble = state.activeVoiceBubble,
+                        voicesEnabled = state.voicesEnabled,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .statusBarsPadding()
+                            .padding(top = 8.dp, start = 14.dp, end = 14.dp)
+                    )
+                }
+            }
+
+            GamePhase.STAGE_VICTORY -> {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    StageVictoryScreen(
+                        state = state,
+                        onNextStage = viewModel::startNextCampaignStage,
+                        onReplayStage = viewModel::startGame,
+                        onOpenShop = viewModel::openShop,
                         onBackToLobby = viewModel::returnToLobby
                     )
                     VoiceReactionBubble(

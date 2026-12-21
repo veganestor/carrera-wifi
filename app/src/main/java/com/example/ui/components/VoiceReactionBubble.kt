@@ -77,7 +77,7 @@ fun VoiceReactionBubble(
         modifier = modifier
     ) {
         if (bubble != null) {
-            val accent = bubble.speaker.accentColor
+            val accent = bubble.speakerAccentColor
             val emotionEmoji = when (bubble.emotion) {
                 SynthVoiceContour.EXCITED -> "⚡"
                 SynthVoiceContour.SCOLDING -> "📢"
@@ -108,12 +108,21 @@ fun VoiceReactionBubble(
                                 .scale(if (voicesEnabled) 0.95f + waveA * 0.14f else 1f)
                                 .background(accent.copy(alpha = 0.25f), CircleShape)
                         )
-                        CharacterAvatar(
-                            character = bubble.speaker,
-                            size = 38.dp,
-                            borderWidth = 2.dp,
-                            borderColor = accent
-                        )
+                        if (bubble.chaserSpeaker != null) {
+                            ChaserAvatar(
+                                chaser = bubble.chaserSpeaker,
+                                size = 38.dp,
+                                borderWidth = 2.dp,
+                                borderColor = accent
+                            )
+                        } else {
+                            CharacterAvatar(
+                                character = bubble.speaker,
+                                size = 38.dp,
+                                borderWidth = 2.dp,
+                                borderColor = accent
+                            )
+                        }
                     }
 
                     Column(
@@ -125,7 +134,7 @@ fun VoiceReactionBubble(
                             horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
                             Text(
-                                text = "${bubble.speaker.displayName} $emotionEmoji",
+                                text = "${bubble.speakerName} $emotionEmoji",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = accent,
                                 fontWeight = FontWeight.ExtraBold

@@ -73,14 +73,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.game.CharacterAbility
+import com.example.game.ChaserType
 import com.example.game.FamilyCharacter
+import com.example.game.GameRunMode
 import com.example.game.GameUiState
 import com.example.game.WeatherPreference
 import com.example.ui.components.AnimatedRunnerFigure
+import com.example.ui.components.ChaserCampaignLobbySection
 import com.example.ui.components.VoiceReactionBubble
 import com.example.ui.theme.ArcadeIndigo
 import com.example.ui.theme.ArcadeIndigoDark
-import com.example.ui.theme.BerryMom
 import com.example.ui.theme.EnergyHigh
 import com.example.ui.theme.MangoGold
 import com.example.ui.theme.SunsetCoral
@@ -91,6 +93,10 @@ import kotlin.math.PI
 fun LobbyScreen(
     state: GameUiState,
     onSelectRunner: (FamilyCharacter) -> Unit,
+    onSelectChaser: (ChaserType) -> Unit = {},
+    onSelectRunMode: (GameRunMode) -> Unit = {},
+    onSelectCampaignStage: (ChaserType, Int) -> Unit = { _, _ -> },
+    onStartBossBattle: (ChaserType) -> Unit = {},
     onSelectWeather: (WeatherPreference) -> Unit,
     onStartGame: () -> Unit,
     onOpenShop: () -> Unit,
@@ -595,68 +601,15 @@ fun LobbyScreen(
                     }
                 }
 
-                // Caro (La Madre - Chaser) Spotlight Card with live animated running figure
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp),
-                    shape = RoundedCornerShape(22.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = BerryMom.copy(alpha = 0.20f)
-                    ),
-                    border = BorderStroke(1.5.dp, BerryMom.copy(alpha = 0.78f))
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        val caroLoadout = state.loadoutFor(FamilyCharacter.CARO)
-                        AnimatedRunnerFigure(
-                            character = FamilyCharacter.CARO,
-                            runPhase = previewPhase * 1.1f,
-                            height = 88.dp,
-                            holdingPhone = false,
-                            warningAura = true,
-                            outfitStyle = caroLoadout.outfit,
-                            accessoryStyle = caroLoadout.accessory,
-                            showDust = false
-                        )
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = BerryMom
-                                ) {
-                                    Text(
-                                        text = stringResource(id = R.string.chaser_badge),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Color.White,
-                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                                    )
-                                }
-                                Text(
-                                    text = "Caro · La Madre",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = Color.White
-                                )
-                            }
-                            Text(
-                                text = "¡Te persigue por todo el barrio! Si se acerca baja tu energía y si te atrapa te quita el celular y ¡a hacer tareas!",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color.White.copy(alpha = 0.88f)
-                            )
-                        }
-                    }
-                }
+                // Universal Chaser Selector (PERSEGUIDOR), Campaigns & Final Boss Launcher
+                ChaserCampaignLobbySection(
+                    state = state,
+                    previewPhase = previewPhase,
+                    onSelectChaser = onSelectChaser,
+                    onSelectRunMode = onSelectRunMode,
+                    onSelectCampaignStage = onSelectCampaignStage,
+                    onStartBossBattle = onStartBossBattle
+                )
 
                 // How to Play Tips Card
                 Card(
@@ -696,7 +649,7 @@ fun LobbyScreen(
                         HowToPlayRow(
                             icon = Icons.Rounded.CleaningServices,
                             tint = SunsetCoral,
-                            text = "Esquiva los avisos de Caro. Si te atrapa pierdes una vida y ¡a hacer tareas!"
+                            text = "¡Elige libremente a cualquier perseguidor para cualquier corredor, supera sus 3 campañas temáticas y derrota a sus Jefes Finales!"
                         )
                     }
                 }
@@ -759,8 +712,18 @@ fun LobbyScreen(
                             modifier = Modifier.size(26.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
+                        val ctaLabel = if (state.runMode == GameRunMode.CAMPAIGN) {
+                            val st = state.selectedCampaignStageSpec
+                            if (st.isBossStage) {
+                                "¡JEFE: ${state.selectedRunner.displayName.uppercase()} VS ${state.activeChaser.shortName.uppercase()}!"
+                            } else {
+                                "¡NV.${st.stageNumber}: ${state.selectedRunner.displayName.uppercase()} VS ${state.activeChaser.shortName.uppercase()}!"
+                            }
+                        } else {
+                            "¡CORRER: ${state.selectedRunner.displayName.uppercase()} VS ${state.activeChaser.shortName.uppercase()}!"
+                        }
                         Text(
-                            text = "¡CORRER CON ${state.selectedRunner.displayName.uppercase()}!",
+                            text = ctaLabel,
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.ExtraBold,
                             maxLines = 1,
@@ -861,6 +824,7 @@ private fun RunnerSelectionCard(
                     }
                 }
             }
+            val rival = ChaserType.forRunner(character)
             Text(
                 text = character.displayName,
                 style = MaterialTheme.typography.titleMedium,
@@ -875,6 +839,21 @@ private fun RunnerSelectionCard(
                 textAlign = TextAlign.Center,
                 maxLines = 1
             )
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = rival.accentColor.copy(alpha = 0.24f),
+                border = BorderStroke(1.dp, rival.accentColor.copy(alpha = 0.7f))
+            ) {
+                Text(
+                    text = "vs ${rival.shortName}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                )
+            }
         }
     }
 }
