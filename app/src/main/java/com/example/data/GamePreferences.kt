@@ -14,8 +14,10 @@ import com.example.game.AccessoryStyle
 import com.example.game.CampaignProgress
 import com.example.game.CharacterLoadout
 import com.example.game.ChaserType
+import com.example.game.ControlSizeMode
 import com.example.game.EscapeVehicleType
 import com.example.game.FamilyCharacter
+import com.example.game.GameDifficulty
 import com.example.game.GameRunMode
 import com.example.game.MissionCatalog
 import com.example.game.MissionProgressStats
@@ -53,7 +55,9 @@ data class SavedRecords(
     val campaignProgressMap: Map<ChaserType, CampaignProgress> = ChaserType.entries.associateWith { CampaignProgress(it) },
     // Vehicle Upgrades & Visual Skins (additive keys — preserves all prior player progress)
     val vehicleUpgrades: Map<EscapeVehicleType, VehicleUpgradeState> = EscapeVehicleType.entries.associateWith { VehicleUpgradeState(it) },
-    val unlockedVehicleSkinIds: Set<String> = setOf(VehicleSkinStyle.CLASSIC.id)
+    val unlockedVehicleSkinIds: Set<String> = setOf(VehicleSkinStyle.CLASSIC.id),
+    val gameDifficulty: GameDifficulty = GameDifficulty.NORMAL,
+    val controlSizeMode: ControlSizeMode = ControlSizeMode.LARGE
 )
 
 class GamePreferences(
@@ -113,6 +117,10 @@ class GamePreferences(
             intPreferencesKey("vehicle_${vehicle.id}_${stat.id}_lvl")
         fun vehicleSkinKey(vehicle: EscapeVehicleType) =
             stringPreferencesKey("vehicle_${vehicle.id}_skin")
+
+        // Difficulty & ergonomic control sizing keys (additive)
+        val GAME_DIFFICULTY = stringPreferencesKey("game_difficulty")
+        val CONTROL_SIZE_MODE = stringPreferencesKey("control_size_mode")
     }
 
     val recordsFlow: Flow<SavedRecords> = dataStore.data.map { prefs ->
@@ -210,7 +218,9 @@ class GamePreferences(
             runMode = savedRunMode,
             campaignProgressMap = campaignProgressMap,
             vehicleUpgrades = vehicleUpgrades,
-            unlockedVehicleSkinIds = unlockedVehicleSkins
+            unlockedVehicleSkinIds = unlockedVehicleSkins,
+            gameDifficulty = GameDifficulty.fromId(prefs[Keys.GAME_DIFFICULTY]),
+            controlSizeMode = ControlSizeMode.fromId(prefs[Keys.CONTROL_SIZE_MODE])
         )
     }
 
@@ -496,6 +506,18 @@ class GamePreferences(
     suspend fun setWeatherPreference(pref: WeatherPreference) {
         dataStore.edit { prefs ->
             prefs[Keys.WEATHER_PREFERENCE] = pref.id
+        }
+    }
+
+    suspend fun setGameDifficulty(difficulty: GameDifficulty) {
+        dataStore.edit { prefs ->
+            prefs[Keys.GAME_DIFFICULTY] = difficulty.id
+        }
+    }
+
+    suspend fun setControlSizeMode(mode: ControlSizeMode) {
+        dataStore.edit { prefs ->
+            prefs[Keys.CONTROL_SIZE_MODE] = mode.id
         }
     }
 }

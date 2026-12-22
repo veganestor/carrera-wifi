@@ -89,6 +89,8 @@ enum class GamePhase {
     SHOP,
     MISSIONS,
     RUNNING,
+    PAUSED_FOR_QUESTION,
+    RESUMING,
     HOME_RECHARGE,
     GROUNDED_CHORE,
     PAUSED,
@@ -385,7 +387,12 @@ data class GameUiState(
     val vehicleUpgrades: Map<EscapeVehicleType, VehicleUpgradeState> = EscapeVehicleType.entries.associateWith { VehicleUpgradeState(it) },
     val unlockedVehicleSkinIds: Set<String> = setOf(VehicleSkinStyle.CLASSIC.id),
     val activeVehicleState: ActiveVehicleRuntimeState = ActiveVehicleRuntimeState(),
-    val vehicleCooldowns: Map<EscapeVehicleType, Float> = EscapeVehicleType.entries.associateWith { 0f }
+    val vehicleCooldowns: Map<EscapeVehicleType, Float> = EscapeVehicleType.entries.associateWith { 0f },
+    // Centralized Difficulty System, Ergonomic Control Size & Smart Resume Transition
+    val selectedDifficulty: GameDifficulty = GameDifficulty.NORMAL,
+    val controlSizeMode: ControlSizeMode = ControlSizeMode.LARGE,
+    val resumingCountdownSec: Float = 0f,
+    val showDifficultyModal: Boolean = false
 ) {
     fun loadoutFor(character: FamilyCharacter): CharacterLoadout {
         return characterLoadouts[character] ?: CharacterLoadout()

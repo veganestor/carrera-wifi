@@ -161,7 +161,13 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                         selectedCampaignStageByChaser = nextStageSelection,
                         campaignProgressMap = records.campaignProgressMap,
                         vehicleUpgrades = records.vehicleUpgrades,
-                        unlockedVehicleSkinIds = records.unlockedVehicleSkinIds
+                        unlockedVehicleSkinIds = records.unlockedVehicleSkinIds,
+                        selectedDifficulty = if (applySavedSelection && state.phase == GamePhase.LOBBY) {
+                            records.gameDifficulty
+                        } else {
+                            state.selectedDifficulty
+                        },
+                        controlSizeMode = records.controlSizeMode
                     )
                 }
             }
@@ -469,6 +475,43 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun selectDifficulty(difficulty: GameDifficulty) {
+        hasAppliedInitialSelection = true
+        audioEngine.playSfx(SfxType.UI_CLICK, pitchScale = 1.08f)
+        _uiState.update { it.copy(selectedDifficulty = difficulty) }
+        viewModelScope.launch {
+            preferences.setGameDifficulty(difficulty)
+        }
+    }
+
+    fun openDifficultyModal() {
+        audioEngine.playSfx(SfxType.UI_CLICK, pitchScale = 1.05f)
+        _uiState.update { it.copy(showDifficultyModal = true) }
+    }
+
+    fun dismissDifficultyModal() {
+        audioEngine.playSfx(SfxType.UI_CLICK, pitchScale = 0.94f)
+        _uiState.update { it.copy(showDifficultyModal = false) }
+    }
+
+    fun confirmDifficultyAndStart(difficulty: GameDifficulty) {
+        selectDifficulty(difficulty)
+        _uiState.update { it.copy(showDifficultyModal = false) }
+        startGame()
+    }
+
+    fun setControlSizeMode(mode: ControlSizeMode) {
+        audioEngine.playSfx(SfxType.UI_CLICK, pitchScale = 1.06f)
+        _uiState.update { it.copy(controlSizeMode = mode) }
+        viewModelScope.launch {
+            preferences.setControlSizeMode(mode)
+        }
+    }
+
+    fun toggleControlSizeMode() {
+        setControlSizeMode(_uiState.value.controlSizeMode.toggle())
+    }
+
     fun selectCampaignStage(chaser: ChaserType, stageNumber: Int) {
         hasAppliedInitialSelection = true
         val clamped = stageNumber.coerceIn(1, 4)
@@ -717,15 +760,20 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Resolves a player's tap on an active chaser/boss Quick Challenge card.
+     * Resolves a player's tap on an active Question Challenge modal while gameplay is smart-paused.
+     * Enforces single-answer locking, applies difficulty-scaled rewards/penalties, displays brief
+     * visual feedback (revealing the right answer on miss), and transitions cleanly to RESUMING.
      */
     fun answerQuickChallenge(optionIndex: Int) {
         val state = _uiState.value
         val challenge = state.activeQuickChallenge ?: return
-        if (state.phase != GamePhase.RUNNING) return
+        if (state.phase != GamePhase.PAUSED_FOR_QUESTION && state.phase != GamePhase.RUNNING) return
+        if (challenge.isLocked) return
+        if (optionIndex !in challenge.options.indices) return
 
         val isCorrect = optionIndex == challenge.correctIndex
         val chaser = state.activeChaser
+        val diffCfg = state.selectedDifficulty.config
         val toasts = state.toasts.toMutableList()
         var score = state.score
         var runCoins = state.runCoinsEarned
@@ -740,10 +788,15 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         var celebrateSec = state.playerCelebrateSec
         var bossState = state.bossState
 
+        val outcome: QuestionChallengeOutcome
+        val feedbackDurationSec: Float
+
         if (isCorrect) {
+            outcome = QuestionChallengeOutcome.CORRECT
+            feedbackDurationSec = 1.25f
             solvedCount += 1
-            score += if (challenge.isBossPhase) 65 else 45
-            runCoins += if (challenge.isBossPhase) 14 else 10
+            score += challenge.rewardScore
+            runCoins += challenge.rewardCoins
             energy = (energy + 15f).coerceAtMost(100f)
             caroDistance = (caroDistance + 16f).coerceAtMost(100f)
             frustratedSec = 1.6f
@@ -757,9 +810,9 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             toasts += FloatingToast(
                 id = nextToastId++,
                 text = when (challenge.kind) {
-                    QuickChallengeKind.NUTRITION_CHOICE -> "🍏 ¡Elección Saludable! +45"
-                    QuickChallengeKind.SCHOOL_QUIZ -> "⭐ ¡Cálculo Correcto! +45"
-                    QuickChallengeKind.FOCUS_ALERT -> "🎯 ¡Enfoque Total! +45"
+                    QuickChallengeKind.NUTRITION_CHOICE -> "🍏 ¡Correcto! +${challenge.rewardScore} · +${challenge.rewardCoins}🪙"
+                    QuickChallengeKind.SCHOOL_QUIZ -> "⭐ ¡Excelente! +${challenge.rewardScore} · +${challenge.rewardCoins}🪙"
+                    QuickChallengeKind.FOCUS_ALERT -> "🎯 ¡Enfoque Total! +${challenge.rewardScore} · +${challenge.rewardCoins}🪙"
                 },
                 lane = state.playerLane,
                 y = 0.56f,
@@ -775,14 +828,17 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             }
             speakReaction(state.selectedRunner, VoiceReactionEvent.CHALLENGE_SUCCESS, forceImmediate = true)
         } else {
-            caroDistance = (caroDistance - 12f).coerceAtLeast(8f)
-            energy = (energy - 8f).coerceAtLeast(10f)
-            surgeSec = maxOf(surgeSec, 2.3f)
+            outcome = QuestionChallengeOutcome.WRONG
+            feedbackDurationSec = 1.85f
+            caroDistance = (caroDistance - diffCfg.wrongAnswerChaserSurge).coerceAtLeast(10f)
+            energy = (energy - diffCfg.wrongAnswerEnergyPenalty).coerceAtLeast(10f)
+            surgeSec = maxOf(surgeSec, 2.1f)
             if (chaser == ChaserType.CARO) {
                 mistakeStreak += 1
                 notifications = (notifications + createCaroNotification()).takeLast(2)
             }
             audioEngine.playSfx(SfxType.QUIZ_WRONG)
+            audioEngine.playSfx(SfxType.CHASER_LAUGH, pitchScale = chaserPitchScale(chaser))
             toasts += FloatingToast(
                 id = nextToastId++,
                 text = "❌ ¡${chaser.shortName} acelera!",
@@ -792,8 +848,15 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
 
+        val resolvedChallenge = challenge.copy(
+            selectedOptionIndex = optionIndex,
+            outcome = outcome,
+            feedbackRemainingSec = feedbackDurationSec
+        )
+
         _uiState.update { current ->
             current.copy(
+                phase = GamePhase.PAUSED_FOR_QUESTION,
                 score = score,
                 runCoinsEarned = runCoins,
                 energy = energy,
@@ -805,23 +868,61 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 chaserSurgeSec = surgeSec,
                 chaserFrustratedSec = frustratedSec,
                 playerCelebrateSec = celebrateSec,
-                activeQuickChallenge = null,
+                activeQuickChallenge = resolvedChallenge,
                 bossState = bossState,
                 toasts = toasts
             )
         }
-
-        val updated = _uiState.value
-        if (updated.bossState.phase == BossBattlePhase.ACTIVE && updated.bossState.resistanceCurrent <= 0) {
-            finishCampaignStageVictory(updated)
-        } else {
-            checkStandardCampaignStageCompletion(updated)
-        }
     }
 
     /**
-     * Activates the active chaser's exclusive special ability (Régimen Estricto, Tarea Urgente, or Control Parental).
-     * Called automatically by the game loop and also accessible for deterministic verification.
+     * Allows the player to tap "Continuar" during brief post-answer feedback to immediately enter RESUMING.
+     */
+    fun continueAfterQuestionFeedback() {
+        val state = _uiState.value
+        val challenge = state.activeQuickChallenge ?: return
+        if (state.phase != GamePhase.PAUSED_FOR_QUESTION || !challenge.isLocked) return
+        beginResumeFromQuestion()
+    }
+
+    private fun beginResumeFromQuestion() {
+        val state = _uiState.value
+        if (state.phase != GamePhase.PAUSED_FOR_QUESTION) return
+
+        // If the answered challenge just defeated the boss or fulfilled all campaign stage goals, celebrate immediately!
+        if (state.bossState.phase == BossBattlePhase.ACTIVE && state.bossState.resistanceCurrent <= 0) {
+            _uiState.update { it.copy(activeQuickChallenge = null) }
+            finishCampaignStageVictory(_uiState.value)
+            return
+        }
+        val stage = state.activeCampaignStage
+        if (stage != null && !stage.isBossStage &&
+            state.score >= stage.targetScore &&
+            state.stageDodgesDone >= stage.targetDodges &&
+            state.stageChallengesSolved >= stage.targetChallenges
+        ) {
+            _uiState.update { it.copy(activeQuickChallenge = null) }
+            finishCampaignStageVictory(_uiState.value)
+            return
+        }
+
+        audioEngine.playSfx(SfxType.UI_CLICK, pitchScale = 1.12f)
+        _uiState.update { current ->
+            current.copy(
+                phase = GamePhase.RESUMING,
+                activeQuickChallenge = null,
+                resumingCountdownSec = 0.85f,
+                // Brief post-question invulnerability prevents unfair instant collisions on resume
+                invulnerableSec = maxOf(current.invulnerableSec, 1.55f)
+            )
+        }
+        syncMusicMood()
+        startLoop()
+    }
+
+    /**
+     * Activates the active chaser's exclusive special ability (Régimen Estricto, Tarea Urgente, or Control Parental)
+     * and enters smart automatic pause (PAUSED_FOR_QUESTION) for the 4-option challenge.
      */
     internal fun triggerChaserSpecialAbilityNow() {
         val state = _uiState.value
@@ -830,6 +931,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         val ability = chaser.specialAbility
         val isBoss = state.bossState.phase == BossBattlePhase.ACTIVE
         val difficultyTier = state.activeCampaignStage?.stageNumber ?: state.level.coerceIn(1, 4)
+        val diffCfg = state.selectedDifficulty.config
 
         audioEngine.playSfx(SfxType.CHASER_ABILITY)
         val entities = state.entities.toMutableList()
@@ -840,7 +942,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 id = nextChallengeId++,
                 chaser = chaser,
                 difficultyTier = difficultyTier,
-                isBossPhase = isBoss
+                isBossPhase = isBoss,
+                difficulty = state.selectedDifficulty
             )
         } else {
             state.activeQuickChallenge
@@ -862,11 +965,13 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             color = ability.accentColor
         )
 
-        chaserAbilityCooldownSec = if (isBoss) 11.0f else ability.cooldownSec
+        chaserAbilityCooldownSec = (if (isBoss) 11.0f else ability.cooldownSec) * diffCfg.challengeCooldownMultiplier
         bannerTimer = 2.6f
+        audioEngine.updateProximityTension(0f, 0f, chaserToneIndex(chaser))
 
         _uiState.update { current ->
             current.copy(
+                phase = GamePhase.PAUSED_FOR_QUESTION,
                 activeChaserAbility = ability,
                 chaserAbilityRemainingSec = ability.durationSec,
                 chaserSurgeSec = maxOf(current.chaserSurgeSec, 2.4f),
@@ -878,6 +983,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 toasts = toasts
             )
         }
+        syncMusicMood()
         speakChaserReaction(chaser, VoiceReactionEvent.CHASER_ABILITY, forceImmediate = true)
     }
 
@@ -912,9 +1018,21 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     internal fun stepSimulationForTest(dt: Float) {
-        if (_uiState.value.phase == GamePhase.RUNNING) {
-            tickCityRun(dt)
+        when (_uiState.value.phase) {
+            GamePhase.RUNNING -> tickCityRun(dt)
+            GamePhase.PAUSED_FOR_QUESTION -> tickQuestionChallenge(dt)
+            GamePhase.RESUMING -> tickResumingCountdown(dt)
+            else -> Unit
         }
+    }
+
+    internal fun getEffectiveRoadSpeedForTest(): Float {
+        val state = _uiState.value
+        val theme = LevelCatalog.forLevel(state.level)
+        val diffCfg = state.selectedDifficulty.config
+        val levelAccel = 1f + (state.level - 1) * 0.05f * (diffCfg.accelerationFactor - 1f)
+        return (theme.roadSpeed * diffCfg.initialSpeedMultiplier * levelAccel)
+            .coerceIn(0.24f, diffCfg.maxSpeedCap)
     }
 
     internal fun injectEntitiesForTest(entities: List<RoadEntity>, clearInvulnerability: Boolean = true) {
@@ -931,7 +1049,16 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     internal fun keepRunnerHealthyForTest() {
-        _uiState.update { it.copy(energy = 100f, caroDistance = 85f, activeQuickChallenge = null) }
+        chaserAbilityCooldownSec = maxOf(chaserAbilityCooldownSec, 20f)
+        _uiState.update {
+            it.copy(
+                phase = if (it.phase == GamePhase.PAUSED_FOR_QUESTION || it.phase == GamePhase.RESUMING) GamePhase.RUNNING else it.phase,
+                energy = 100f,
+                caroDistance = 85f,
+                activeQuickChallenge = null,
+                resumingCountdownSec = 0f
+            )
+        }
     }
 
     private fun bossPhaseForHp(current: Int, max: Int): Int {
@@ -1201,7 +1328,14 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             GamePhase.RUNNING -> if (state.bossState.isActiveOrIntro) MusicMood.BOSS_BATTLE else MusicMood.CITY_CHASE
             GamePhase.GROUNDED_CHORE -> MusicMood.GROUNDED_CHORE
             GamePhase.GAME_OVER -> MusicMood.GAME_OVER
-            GamePhase.LOBBY, GamePhase.SHOP, GamePhase.MISSIONS, GamePhase.HOME_RECHARGE, GamePhase.PAUSED, GamePhase.STAGE_VICTORY -> MusicMood.LOBBY_HOME
+            GamePhase.LOBBY,
+            GamePhase.SHOP,
+            GamePhase.MISSIONS,
+            GamePhase.HOME_RECHARGE,
+            GamePhase.PAUSED,
+            GamePhase.PAUSED_FOR_QUESTION,
+            GamePhase.RESUMING,
+            GamePhase.STAGE_VICTORY -> MusicMood.LOBBY_HOME
         }
         audioEngine.updateMusicState(
             newMood = mood,
@@ -1464,11 +1598,12 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             BossBattleState()
         }
 
+        val diffCfg = currentState.selectedDifficulty.config
         chaserAbilityCooldownSec = when {
             isBossStart -> 4.5f
             activeStage != null && activeStage.stageNumber >= 2 -> 7.0f
             else -> 11.5f
-        }
+        } * diffCfg.challengeCooldownMultiplier
         chaserBanterTimer = 8.0f
         chaserFootstepCooldown = 0f
         proximityRadarCooldown = 0f
@@ -1509,6 +1644,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 caroNotifications = emptyList(),
                 caroMistakeStreak = 0,
                 activeQuickChallenge = null,
+                resumingCountdownSec = 0f,
+                showDifficultyModal = false,
                 bossState = initialBossState,
                 stageVictorySummary = null,
                 chaserEntranceProgress = 0f,
@@ -1711,7 +1848,10 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         loopJob?.cancel()
         val current = _uiState.value
         // Bank any coins & mission progress earned if returning mid-run (e.g. from Pause)
-        if (current.phase == GamePhase.PAUSED) {
+        if (current.phase == GamePhase.PAUSED ||
+            current.phase == GamePhase.PAUSED_FOR_QUESTION ||
+            current.phase == GamePhase.RESUMING
+        ) {
             val earned = current.runCoinsEarned
             flushRunProgressToDisk(
                 runScore = current.score,
@@ -1732,6 +1872,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 phase = GamePhase.LOBBY,
+                activeQuickChallenge = null,
+                resumingCountdownSec = 0f,
                 recentlyUnlockedOutfitBanner = null
             )
         }
@@ -1921,12 +2063,98 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
 
                 when (_uiState.value.phase) {
                     GamePhase.RUNNING -> tickCityRun(dt)
+                    GamePhase.PAUSED_FOR_QUESTION -> tickQuestionChallenge(dt)
+                    GamePhase.RESUMING -> tickResumingCountdown(dt)
                     GamePhase.HOME_RECHARGE -> tickHomeRecharge(dt)
                     else -> {
                         loopJob = null
                         break
                     }
                 }
+            }
+        }
+    }
+
+    /**
+     * Dedicated tick executed ONLY during PAUSED_FOR_QUESTION.
+     * Race movement, chasers, obstacles, score, distance, vehicle battery, and ability timers
+     * remain 100% frozen while only the question countdown or brief result feedback advances.
+     */
+    private fun tickQuestionChallenge(dt: Float) {
+        val state = _uiState.value
+        val challenge = state.activeQuickChallenge
+        if (challenge == null) {
+            beginResumeFromQuestion()
+            return
+        }
+
+        if (challenge.outcome == QuestionChallengeOutcome.PENDING) {
+            val nextRemaining = (challenge.remainingSec - dt).coerceAtLeast(0f)
+            if (nextRemaining <= 0f) {
+                val diffCfg = state.selectedDifficulty.config
+                val chaser = state.activeChaser
+                val nextNotifications = if (chaser == ChaserType.CARO) {
+                    (state.caroNotifications + createCaroNotification()).takeLast(2)
+                } else {
+                    state.caroNotifications
+                }
+                audioEngine.playSfx(SfxType.QUIZ_WRONG)
+                _uiState.update { current ->
+                    current.copy(
+                        caroDistance = (current.caroDistance - diffCfg.timeoutChaserSurge).coerceAtLeast(10f),
+                        energy = (current.energy - diffCfg.timeoutEnergyPenalty).coerceAtLeast(10f),
+                        chaserSurgeSec = maxOf(current.chaserSurgeSec, 1.8f),
+                        caroMistakeStreak = if (chaser == ChaserType.CARO) current.caroMistakeStreak + 1 else current.caroMistakeStreak,
+                        caroNotifications = nextNotifications,
+                        activeQuickChallenge = challenge.copy(
+                            remainingSec = 0f,
+                            outcome = QuestionChallengeOutcome.TIMEOUT,
+                            feedbackRemainingSec = 1.85f
+                        ),
+                        toasts = current.toasts + FloatingToast(
+                            id = nextToastId++,
+                            text = "⏰ ¡Tiempo agotado!",
+                            lane = current.playerLane,
+                            y = 0.56f,
+                            color = EnergyLow
+                        )
+                    )
+                }
+            } else {
+                _uiState.update { current ->
+                    current.copy(activeQuickChallenge = challenge.copy(remainingSec = nextRemaining))
+                }
+            }
+        } else {
+            val nextFeedback = (challenge.feedbackRemainingSec - dt).coerceAtLeast(0f)
+            if (nextFeedback <= 0f) {
+                beginResumeFromQuestion()
+            } else {
+                _uiState.update { current ->
+                    current.copy(activeQuickChallenge = challenge.copy(feedbackRemainingSec = nextFeedback))
+                }
+            }
+        }
+    }
+
+    /**
+     * Brief safe re-entry countdown after closing a question panel so the player
+     * can re-orient on the lanes with zero sudden jumps or unfair instant collisions.
+     */
+    private fun tickResumingCountdown(dt: Float) {
+        val state = _uiState.value
+        val remaining = (state.resumingCountdownSec - dt).coerceAtLeast(0f)
+        if (remaining <= 0f) {
+            _uiState.update { current ->
+                current.copy(
+                    phase = GamePhase.RUNNING,
+                    resumingCountdownSec = 0f
+                )
+            }
+            syncMusicMood()
+        } else {
+            _uiState.update { current ->
+                current.copy(resumingCountdownSec = remaining)
             }
         }
     }
@@ -2221,6 +2449,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             nextCaroLane = state.playerLane
         }
 
+        val diffCfg = state.selectedDifficulty.config
         val wifiSpeedBoost = if (state.inWifiZone) 1.14f else 1f
         val turboSpeedBoost = if (speedBoostSec > 0f) 1.36f else 1f
         val coffeeSpeedBoost = if (isCoffeeActive) 1.34f else 1f
@@ -2230,7 +2459,10 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             1f
         }
-        val effectiveSpeed = theme.roadSpeed * wifiSpeedBoost * turboSpeedBoost * coffeeSpeedBoost * vehicleSpeedMult * stageSpeedMult * bossSpeedMult
+        val levelAccelCurve = 1f + (state.level - 1) * 0.05f * (diffCfg.accelerationFactor - 1f)
+        val baseDifficultySpeed = (theme.roadSpeed * diffCfg.initialSpeedMultiplier * levelAccelCurve)
+            .coerceIn(0.24f, diffCfg.maxSpeedCap)
+        val effectiveSpeed = baseDifficultySpeed * wifiSpeedBoost * turboSpeedBoost * coffeeSpeedBoost * vehicleSpeedMult * stageSpeedMult * bossSpeedMult
         // Exact continuous road Z distance traveled (1:1 synced with obstacle approach entity.y += effectiveSpeed * dt)
         val nextScroll = state.scrollOffset + effectiveSpeed * dt
         val strideRate = 10.5f + effectiveSpeed * 9.5f +
@@ -2317,9 +2549,10 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                         phones += 1
                         unflushedPhones += 1
                         combo += 1
-                        val pts = ((15 + minOf(combo, 10) * 2) * runner.phoneScoreMultiplier).toInt()
+                        val pts = ((15 + minOf(combo, 10) * 2) * runner.phoneScoreMultiplier * diffCfg.scoreRewardMultiplier).toInt().coerceAtLeast(1)
+                        val coinGain = (3f * diffCfg.coinRewardMultiplier).toInt().coerceAtLeast(1)
                         score += pts
-                        runCoins += 3
+                        runCoins += coinGain
                         energy = (energy + 6.5f).coerceAtMost(100f)
                         caroDistance = (caroDistance + 3.5f).coerceAtMost(100f)
                         val comboPitch = 1f + minOf(combo, 8) * 0.055f
@@ -2330,7 +2563,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                         newParticles += ParticleEmitter.emitPhonePickup(updated.lane.toFloat(), playerY, isGolden = false)
                         newToasts += FloatingToast(
                             id = nextToastId++,
-                            text = "+$pts 📱 +3🪙",
+                            text = "+$pts 📱 +${coinGain}🪙",
                             lane = updated.lane,
                             y = playerY - 0.06f,
                             color = EnergyHigh
@@ -2342,9 +2575,10 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                         phones += 1
                         unflushedPhones += 1
                         combo += 2
-                        val pts = (40 * runner.phoneScoreMultiplier).toInt()
+                        val pts = (40 * runner.phoneScoreMultiplier * diffCfg.scoreRewardMultiplier).toInt().coerceAtLeast(1)
+                        val coinGain = (10f * diffCfg.coinRewardMultiplier).toInt().coerceAtLeast(1)
                         score += pts
-                        runCoins += 10
+                        runCoins += coinGain
                         energy = (energy + 14f).coerceAtMost(100f)
                         caroDistance = (caroDistance + 7f).coerceAtMost(100f)
                         audioEngine.playSfx(SfxType.GOLDEN_PHONE)
@@ -2649,9 +2883,9 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                         } else {
                             combo = 0
                             val vehImpactMult = activeVehicleUpgrades?.impactPenaltyMultiplier ?: 1f
-                            val damage = 15f * runner.caroResistanceMultiplier * vehImpactMult
+                            val damage = 15f * runner.caroResistanceMultiplier * vehImpactMult * diffCfg.damageMultiplier
                             energy = (energy - damage).coerceAtLeast(0f)
-                            caroDistance = (caroDistance - updated.chaserSurgeMeters * vehImpactMult).coerceAtLeast(0f)
+                            caroDistance = (caroDistance - updated.chaserSurgeMeters * vehImpactMult * diffCfg.damageMultiplier).coerceAtLeast(0f)
                             nextPlayerHit = 0.78f
                             val hitSfx = if (updated.obstacleTheme == ObstacleTheme.SCHOOL_HOMEWORK) {
                                 SfxType.SCHOOL_OBSTACLE
@@ -2708,29 +2942,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Tick interactive Quick Challenge timer (La Nutrióloga / La Canívare / Caro)
-        if (nextQuickChallenge != null) {
-            val remaining = nextQuickChallenge.remainingSec - dt
-            if (remaining <= 0f) {
-                nextQuickChallenge = null
-                caroDistance = (caroDistance - 10f).coerceAtLeast(8f)
-                nextChaserSurge = maxOf(nextChaserSurge, 2.0f)
-                audioEngine.playSfx(SfxType.QUIZ_WRONG)
-                if (chaser == ChaserType.CARO) {
-                    nextCaroMistakeStreak += 1
-                    nextCaroNotifications += createCaroNotification()
-                }
-                newToasts += FloatingToast(
-                    id = nextToastId++,
-                    text = "⏰ ¡Tiempo agotado!",
-                    lane = state.playerLane,
-                    y = 0.56f,
-                    color = EnergyLow
-                )
-            } else {
-                nextQuickChallenge = nextQuickChallenge.copy(remainingSec = remaining)
-            }
-        }
+        // Note: Active question challenges run exclusively in PAUSED_FOR_QUESTION via tickQuestionChallenge(dt).
 
         // Tick Final Boss state machine (Intro -> Active Phases -> Resistance Drain)
         var triggerBossAbilityBurst = false
@@ -2774,6 +2986,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         // Trigger exclusive Chaser Special Ability periodically (or on Boss attack burst)
+        var enterQuestionPause = false
         val allowAbilityCountdown = nextBossState.phase != BossBattlePhase.INTRO && nextChaserAbility == null
         if (allowAbilityCountdown) {
             chaserAbilityCooldownSec -= dt
@@ -2786,7 +2999,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             nextChaserAbility = ability
             nextChaserAbilitySec = ability.durationSec
             nextChaserSurge = maxOf(nextChaserSurge, 2.3f)
-            chaserAbilityCooldownSec = if (isBossActive) 10.5f else ability.cooldownSec
+            chaserAbilityCooldownSec = (if (isBossActive) 10.5f else ability.cooldownSec) * diffCfg.challengeCooldownMultiplier
             spawnChaserAbilitySequence(movedEntities, chaser, isBossActive)
             audioEngine.playSfx(SfxType.CHASER_ABILITY)
             audioEngine.playSfx(SfxType.CHASER_WHISTLE, pitchScale = chaserPitchScale(chaser))
@@ -2800,8 +3013,10 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                     id = nextChallengeId++,
                     chaser = chaser,
                     difficultyTier = difficultyTier,
-                    isBossPhase = isBossActive
+                    isBossPhase = isBossActive,
+                    difficulty = state.selectedDifficulty
                 )
+                enterQuestionPause = true
             }
             if (chaser == ChaserType.CARO) {
                 // Strictly in-game temporary runner ability lock + fictional notification
@@ -2821,8 +3036,10 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
 
         spawnAccumulator -= dt
         if (spawnAccumulator <= 0f) {
-            val densityMult = (activeStage?.obstacleDensityMultiplier ?: 1f) * if (nextChaserAbility != null) 1.18f else 1f
-            spawnAccumulator = (theme.spawnIntervalSec / densityMult).coerceAtLeast(0.42f) * Random.nextFloat().let { 0.82f + it * 0.36f }
+            val densityMult = (activeStage?.obstacleDensityMultiplier ?: 1f) *
+                diffCfg.obstacleFrequencyMultiplier *
+                if (nextChaserAbility != null) 1.18f else 1f
+            spawnAccumulator = (theme.spawnIntervalSec / densityMult).coerceAtLeast(0.36f) * Random.nextFloat().let { 0.82f + it * 0.36f }
             spawnWave(
                 entities = movedEntities,
                 level = state.level,
@@ -2830,7 +3047,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 caroDistance = caroDistance,
                 activeRunner = runner,
                 activeChaser = chaser,
-                densityMultiplier = densityMult
+                densityMultiplier = densityMult,
+                difficultyConfig = diffCfg
             )
         }
 
@@ -2840,19 +3058,19 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             activeRidingVehicle != null -> 1.28f
             else -> 1f
         }
-        distanceScoreAccumulator += dt * (4.5f + state.level * 1.4f) * scoreRateBoost
+        distanceScoreAccumulator += dt * (4.5f + state.level * 1.4f) * scoreRateBoost * diffCfg.scoreRewardMultiplier
         if (distanceScoreAccumulator >= 1f) {
             val add = distanceScoreAccumulator.toInt()
             score += add
             distanceScoreAccumulator -= add
         }
 
-        val passiveDrain = (2.8f + state.level * 0.45f) * dt
+        val passiveDrain = (2.8f + state.level * 0.45f) * diffCfg.chaserPressureMultiplier * dt
         val surgeFactor = if (nextChaserSurge > 0f) 1.28f else 1f
         val stagePressureMult = activeStage?.pressureMultiplier ?: 1f
         val caroMistakeBoost = if (chaser == ChaserType.CARO) 1f + nextCaroMistakeStreak * 0.08f else 1f
         val vehicleChaserAdapt = if (activeRidingVehicle != null) 1.08f else 1f
-        val caroClosingRate = (3.6f * theme.caroBasePressure * chaser.pressureMultiplier * stagePressureMult * caroMistakeBoost * surgeFactor * vehicleChaserAdapt + if (energy < 30f) 3.5f else 0f) * dt
+        val caroClosingRate = (3.6f * theme.caroBasePressure * chaser.pressureMultiplier * stagePressureMult * diffCfg.chaserPressureMultiplier * caroMistakeBoost * surgeFactor * vehicleChaserAdapt + if (energy < 30f) 3.5f else 0f) * dt
         if (isMagnetActive) {
             energy = (energy + 8f * dt).coerceAtMost(100f)
         }
@@ -3200,6 +3418,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
 
         _uiState.update { current ->
             current.copy(
+                phase = if (enterQuestionPause) GamePhase.PAUSED_FOR_QUESTION else current.phase,
                 score = score,
                 phonesCollected = phones,
                 wifiZonesUsed = wifiZonesUsed,
@@ -3256,6 +3475,11 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
 
+        if (enterQuestionPause) {
+            syncMusicMood()
+            return
+        }
+
         val postTickState = _uiState.value
         if (postTickState.bossState.phase == BossBattlePhase.ACTIVE && postTickState.bossState.resistanceCurrent <= 0) {
             finishCampaignStageVictory(postTickState)
@@ -3271,7 +3495,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         caroDistance: Float,
         activeRunner: FamilyCharacter,
         activeChaser: ChaserType,
-        densityMultiplier: Float = 1f
+        densityMultiplier: Float = 1f,
+        difficultyConfig: DifficultyConfig = GameDifficulty.NORMAL.config
     ) {
         val occupiedTopLanes = entities.filter { it.y < 0.24f }.map { it.lane }.toSet()
         val freeLanes = (0..2).filter { it !in occupiedTopLanes }.shuffled()
@@ -3393,7 +3618,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         if (freeLanes.size >= 2 && Random.nextFloat() < (0.36f + level * 0.05f)) {
             val secondLane = freeLanes[1]
             val existingObstaclesNearTop = entities.count { it.y < 0.25f && it.type == EntityType.CHORE_OBSTACLE }
-            val secondaryType = if (existingObstaclesNearTop == 0 && primaryEntity.type != EntityType.CHORE_OBSTACLE && Random.nextFloat() < 0.45f) {
+            val dualObstacleProb = (0.45f * difficultyConfig.dualObstacleChanceMultiplier).coerceIn(0.12f, 0.72f)
+            val secondaryType = if (existingObstaclesNearTop == 0 && primaryEntity.type != EntityType.CHORE_OBSTACLE && Random.nextFloat() < dualObstacleProb) {
                 EntityType.CHORE_OBSTACLE
             } else {
                 EntityType.PHONE

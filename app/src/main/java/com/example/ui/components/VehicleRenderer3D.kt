@@ -846,7 +846,9 @@ fun VehicleControlButton(
     cooldownRemainingSec: Float,
     pulse: Float,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    buttonSizeDp: Int = 74,
+    enabled: Boolean = true
 ) {
     val isActive = vehicleState.vehicle == vehicle && vehicleState.isActiveOrTransitioning
     val isReady = !isActive && cooldownRemainingSec <= 0.05f
@@ -872,7 +874,7 @@ fun VehicleControlButton(
         else -> "${ceil(cooldownRemainingSec).toInt()}s"
     }
 
-    val scaleAnim = if (isReady) 0.96f + 0.06f * pulse else 1f
+    val scaleAnim = if (isReady && enabled) 0.96f + 0.06f * pulse else 1f
     val cdDescription = if (isActive) {
         "Bajar de ${vehicle.displayName}"
     } else if (isReady) {
@@ -883,6 +885,7 @@ fun VehicleControlButton(
 
     Surface(
         onClick = onClick,
+        enabled = enabled,
         shape = CircleShape,
         color = ArcadeIndigoDark.copy(alpha = 0.90f),
         border = BorderStroke(
@@ -891,7 +894,7 @@ fun VehicleControlButton(
         ),
         shadowElevation = if (isActive || isReady) 10.dp else 4.dp,
         modifier = modifier
-            .size(74.dp)
+            .size(buttonSizeDp.coerceAtLeast(48).dp)
             .scale(scaleAnim)
             .semantics { contentDescription = cdDescription }
             .testTag("activate_vehicle_button")

@@ -74,12 +74,16 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.game.CharacterAbility
 import com.example.game.ChaserType
+import com.example.game.ControlSizeMode
 import com.example.game.FamilyCharacter
+import com.example.game.GameDifficulty
 import com.example.game.GameRunMode
 import com.example.game.GameUiState
 import com.example.game.WeatherPreference
 import com.example.ui.components.AnimatedRunnerFigure
 import com.example.ui.components.ChaserCampaignLobbySection
+import com.example.ui.components.DifficultySelectionModal
+import com.example.ui.components.LobbyDifficultyAndControlsSection
 import com.example.ui.components.VoiceReactionBubble
 import com.example.ui.theme.ArcadeIndigo
 import com.example.ui.theme.ArcadeIndigoDark
@@ -103,7 +107,12 @@ fun LobbyScreen(
     onOpenMissions: () -> Unit,
     onToggleSound: () -> Unit,
     onToggleMusic: () -> Unit,
-    onToggleVoices: () -> Unit
+    onToggleVoices: () -> Unit,
+    onSelectDifficulty: (GameDifficulty) -> Unit = {},
+    onOpenDifficultyModal: () -> Unit = {},
+    onDismissDifficultyModal: () -> Unit = {},
+    onConfirmDifficultyAndStart: (GameDifficulty) -> Unit = {},
+    onSelectControlSize: (ControlSizeMode) -> Unit = {}
 ) {
     val infiniteTransition = rememberInfiniteTransition(label = "lobby_preview_run")
     val previewPhase by infiniteTransition.animateFloat(
@@ -542,6 +551,15 @@ fun LobbyScreen(
                     }
                 }
 
+                // Difficulty Level (Fácil / Normal / Difícil) & Ergonomic Control Size Selector
+                LobbyDifficultyAndControlsSection(
+                    selectedDifficulty = state.selectedDifficulty,
+                    controlSizeMode = state.controlSizeMode,
+                    onSelectDifficulty = onSelectDifficulty,
+                    onOpenDifficultyModal = onOpenDifficultyModal,
+                    onSelectControlSize = onSelectControlSize
+                )
+
                 // Dynamic Weather & Lighting Mode Selector
                 Column(
                     modifier = Modifier.padding(horizontal = 16.dp),
@@ -743,6 +761,16 @@ fun LobbyScreen(
                 .navigationBarsPadding()
                 .padding(bottom = 92.dp, start = 16.dp, end = 16.dp)
         )
+
+        // Full-Detail Difficulty Comparison & Launch Modal
+        if (state.showDifficultyModal) {
+            DifficultySelectionModal(
+                selectedDifficulty = state.selectedDifficulty,
+                onSelectDifficulty = onSelectDifficulty,
+                onConfirmStart = onConfirmDifficultyAndStart,
+                onDismiss = onDismissDifficultyModal
+            )
+        }
     }
 }
 

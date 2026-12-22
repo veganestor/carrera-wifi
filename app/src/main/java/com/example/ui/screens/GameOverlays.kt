@@ -18,7 +18,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.Home
@@ -67,7 +69,8 @@ fun PauseOverlay(
     onToggleMusic: () -> Unit,
     onToggleSound: () -> Unit,
     onToggleVoices: () -> Unit,
-    onCycleWeather: () -> Unit
+    onCycleWeather: () -> Unit,
+    onToggleControlSize: () -> Unit = {}
 ) {
     BackHandler { onResume() }
 
@@ -75,11 +78,13 @@ fun PauseOverlay(
         modifier = Modifier
             .fillMaxSize()
             .background(ArcadeIndigoDark.copy(alpha = 0.86f))
-            .padding(24.dp),
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(16.dp),
         contentAlignment = Alignment.Center
     ) {
         Card(
-            shape = RoundedCornerShape(28.dp),
+            shape = RoundedCornerShape(26.dp),
             colors = CardDefaults.cardColors(containerColor = ArcadeIndigo),
             border = BorderStroke(2.dp, WifiCyan.copy(alpha = 0.65f)),
             modifier = Modifier
@@ -89,9 +94,10 @@ fun PauseOverlay(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(24.dp),
+                    .verticalScroll(rememberScrollState())
+                    .padding(18.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
                     text = stringResource(id = R.string.pause_title),
@@ -103,6 +109,20 @@ fun PauseOverlay(
                     style = MaterialTheme.typography.bodyMedium,
                     color = WifiCyan
                 )
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = state.selectedDifficulty.accentColor.copy(alpha = 0.20f),
+                    border = BorderStroke(1.2.dp, state.selectedDifficulty.accentColor),
+                    modifier = Modifier.testTag("pause_difficulty_badge")
+                ) {
+                    Text(
+                        text = "${state.selectedDifficulty.emoji} Dificultad: ${state.selectedDifficulty.displayName}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = state.selectedDifficulty.accentColor,
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                    )
+                }
 
                 // Audio Controls Row (Music & Sound Effects)
                 Row(
@@ -183,6 +203,24 @@ fun PauseOverlay(
                     Text(
                         text = "${state.weatherPreference.emoji} Clima: ${state.weatherPreference.displayName} (tocar para cambiar)",
                         color = Color.White,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                // Ergonomic Control Size Toggle Button
+                OutlinedButton(
+                    onClick = onToggleControlSize,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.5.dp, WifiCyan),
+                    contentPadding = PaddingValues(vertical = 12.dp, horizontal = 12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("pause_control_size_toggle")
+                ) {
+                    Text(
+                        text = "🎮 Controles: ${state.controlSizeMode.shortLabel} (tocar para cambiar)",
+                        color = WifiCyan,
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold
                     )

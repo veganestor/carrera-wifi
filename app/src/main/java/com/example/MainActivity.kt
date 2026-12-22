@@ -71,7 +71,9 @@ fun CarreraWiFiApp(viewModel: GameViewModel = viewModel()) {
 
     Crossfade(
         targetState = when (state.phase) {
-            GamePhase.PAUSED -> GamePhase.RUNNING
+            GamePhase.PAUSED,
+            GamePhase.PAUSED_FOR_QUESTION,
+            GamePhase.RESUMING -> GamePhase.RUNNING
             else -> state.phase
         },
         label = "game_phase_transition"
@@ -91,7 +93,12 @@ fun CarreraWiFiApp(viewModel: GameViewModel = viewModel()) {
                     onOpenMissions = { viewModel.openMissions(startOnAchievements = false) },
                     onToggleSound = viewModel::toggleSound,
                     onToggleMusic = viewModel::toggleMusic,
-                    onToggleVoices = viewModel::toggleVoices
+                    onToggleVoices = viewModel::toggleVoices,
+                    onSelectDifficulty = viewModel::selectDifficulty,
+                    onOpenDifficultyModal = viewModel::openDifficultyModal,
+                    onDismissDifficultyModal = viewModel::dismissDifficultyModal,
+                    onConfirmDifficultyAndStart = viewModel::confirmDifficultyAndStart,
+                    onSelectControlSize = viewModel::setControlSizeMode
                 )
             }
 
@@ -137,7 +144,8 @@ fun CarreraWiFiApp(viewModel: GameViewModel = viewModel()) {
                         onToggleSound = viewModel::toggleSound,
                         onToggleMusic = viewModel::toggleMusic,
                         onAnswerQuickChallenge = viewModel::answerQuickChallenge,
-                        onActivateOrDismountVehicle = viewModel::activateOrDismountVehicle
+                        onActivateOrDismountVehicle = viewModel::activateOrDismountVehicle,
+                        onContinueAfterQuestionFeedback = viewModel::continueAfterQuestionFeedback
                     )
                     if (state.phase == GamePhase.PAUSED) {
                         PauseOverlay(
@@ -148,7 +156,8 @@ fun CarreraWiFiApp(viewModel: GameViewModel = viewModel()) {
                             onToggleMusic = viewModel::toggleMusic,
                             onToggleSound = viewModel::toggleSound,
                             onToggleVoices = viewModel::toggleVoices,
-                            onCycleWeather = viewModel::cycleWeatherMode
+                            onCycleWeather = viewModel::cycleWeatherMode,
+                            onToggleControlSize = viewModel::toggleControlSizeMode
                         )
                     }
                 }
@@ -231,7 +240,9 @@ fun CarreraWiFiApp(viewModel: GameViewModel = viewModel()) {
                 }
             }
 
-            GamePhase.PAUSED -> Unit
+            GamePhase.PAUSED,
+            GamePhase.PAUSED_FOR_QUESTION,
+            GamePhase.RESUMING -> Unit
         }
     }
 }

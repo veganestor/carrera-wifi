@@ -84,6 +84,13 @@ enum class QuickChallengeKind {
     FOCUS_ALERT
 }
 
+enum class QuestionChallengeOutcome {
+    PENDING,
+    CORRECT,
+    WRONG,
+    TIMEOUT
+}
+
 data class QuickChallengeState(
     val id: Long,
     val kind: QuickChallengeKind,
@@ -94,8 +101,21 @@ data class QuickChallengeState(
     val correctIndex: Int,
     val remainingSec: Float,
     val maxDurationSec: Float,
-    val isBossPhase: Boolean = false
-)
+    val isBossPhase: Boolean = false,
+    val difficulty: GameDifficulty = GameDifficulty.NORMAL,
+    val rewardScore: Int = 50,
+    val rewardCoins: Int = 12,
+    val selectedOptionIndex: Int? = null,
+    val outcome: QuestionChallengeOutcome = QuestionChallengeOutcome.PENDING,
+    val feedbackRemainingSec: Float = 0f,
+    val explanationText: String = ""
+) {
+    val isLocked: Boolean
+        get() = outcome != QuestionChallengeOutcome.PENDING || selectedOptionIndex != null
+
+    val correctAnswerText: String
+        get() = options.getOrNull(correctIndex).orEmpty()
+}
 
 /**
  * Fictional in-game notification popup triggered exclusively inside the game canvas by Caro.
@@ -521,98 +541,181 @@ object CampaignCatalog {
         id: Long,
         chaser: ChaserType,
         difficultyTier: Int,
-        isBossPhase: Boolean
+        isBossPhase: Boolean,
+        difficulty: GameDifficulty = GameDifficulty.NORMAL
     ): QuickChallengeState {
+        val diffCfg = difficulty.config
+        val durationSec = difficulty.questionDurationSec(isBossPhase)
+        val rewardScore = (diffCfg.questionBonusScore + if (isBossPhase) 20 else 0)
+        val rewardCoins = (diffCfg.questionBonusCoins + if (isBossPhase) 4 else 0)
+
         return when (chaser) {
             ChaserType.LA_NUTRIOLOGA -> {
-                val templates = listOf(
-                    Triple("¿Mejor energía para correr?", listOf("🍏 Fruta + Agua", "🍩 3 Donas", "🥤 Gaseosa"), 0),
-                    Triple("¿Qué recarga más rápido?", listOf("🍟 Papas Fritas", "💧 Botella de Agua", "🍬 Golosinas"), 1),
-                    Triple("¡Pausa activa express!", listOf("🛋️ Siesta larga", "🍪 Galletitas", "🏃 Estirar y trotar"), 2),
-                    Triple("¿Merienda de campeón?", listOf("🥗 Yogur y fruta", "🍰 Torta doble", "🍭 Caramelo"), 0)
-                )
+                val templates = when (difficulty) {
+                    GameDifficulty.EASY -> listOf(
+                        Quiz4("¿Cuál te da mejor energía para correr?", listOf("🍏 Fruta fresca y agua", "🍩 Tres donas", "🥤 Gaseosa azucarada", "🍟 Papas fritas"), 0, "La fruta natural y el agua hidratan y dan energía constante."),
+                        Quiz4("¿Qué bebida hidrata mejor en una carrera?", listOf("🍬 Jugo con azúcar", "💧 Agua fresca", "🍫 Batido pesado", "🧁 Crema dulce"), 1, "El agua fresca es la mejor opción para hidratarte al correr."),
+                        Quiz4("¡Pausa activa express! ¿Qué eliges?", listOf("🛋️ Quedarte inmóvil", "🍪 Comer galletitas", "🏃 Estirar y trotar", "🍭 Chupetín"), 2, "Estirar y moverte activa la circulación y te da agilidad."),
+                        Quiz4("¿Cuál es la merienda de campeón?", listOf("🍰 Torta doble", "🍔 Comida rápida", "🍬 Caramelos", "🥗 Yogur con fruta"), 3, "Yogur con fruta aporta proteínas y vitaminas equilibradas.")
+                    )
+                    GameDifficulty.NORMAL -> listOf(
+                        Quiz4("¿Qué alimento aporta fibra y energía sostenida?", listOf("🥣 Avena con banana", "🍩 Glaseado frito", "🥤 Refresco cola", "🍟 Snacks salados"), 0, "La avena y la banana liberan energía de forma gradual."),
+                        Quiz4("¿Cuándo conviene tomar agua al hacer ejercicio?", listOf("🍭 Solo si hay dulces", "💧 Antes, durante y después", "🚫 Nunca al correr", "☕ Solo café doble"), 1, "Hidratarse antes, durante y después evita la fatiga."),
+                        Quiz4("¿Qué hábito ayuda a descansar mejor de noche?", listOf("📱 Pantalla al máximo", "🍫 Azúcar antes de dormir", "😴 Dejar pantallas 30 min antes", "🥤 Bebida energizante"), 2, "Descansar la vista antes de dormir mejora el sueño."),
+                        Quiz4("¿Qué plato tiene mejor equilibrio nutritivo?", listOf("🍟 Solo fritos", "🍰 Solo postre", "🌭 Pancho doble", "🥗 Verduras, proteína y cereal"), 3, "Un plato variado combina vitaminas, proteína y energía.")
+                    )
+                    GameDifficulty.HARD -> listOf(
+                        Quiz4("¿Qué nutriente ayuda principalmente a reparar músculos?", listOf("🥚 Proteínas magras", "🍬 Azúcar refinada", "🧈 Grasa trans", "🥤 Jarabe artificial"), 0, "Las proteínas ayudan a recuperar y fortalecer los músculos."),
+                        Quiz4("¿Cuál opción tiene mejor índice glucémico para resistencia?", listOf("🍭 Caramelo puro", "🍠 Batata y legumbres", "🍩 Factura glaseada", "🥤 Gaseosa común"), 1, "Los carbohidratos complejos sostienen el rendimiento por más tiempo."),
+                        Quiz4("¿Qué mineral clave se pierde al sudar mucho?", listOf("🍬 Sacarosa", "🎨 Colorante", "🧂 Electrolitos y potasio", "🫧 Gas carbónico"), 2, "Reponer agua y electrolitos previene calambres."),
+                        Quiz4("¿Cuál combinación es ideal para recuperar tras correr?", listOf("🍟 Papas y gaseosa", "🍰 Torta y crema", "🍪 Galletas dulces", "🍌 Banana, yogur y agua"), 3, "Combina potasio, proteína ligera e hidratación.")
+                    )
+                }
                 val pick = templates[(id.toInt() + difficultyTier).mod(templates.size)]
                 QuickChallengeState(
                     id = id,
                     kind = QuickChallengeKind.NUTRITION_CHOICE,
                     chaser = chaser,
                     badgeTitle = if (isBossPhase) "🍏 DECISIÓN SALUDABLE" else "🥗 RÉGIMEN ESTRICTO",
-                    prompt = pick.first,
-                    options = pick.second,
-                    correctIndex = pick.third,
-                    remainingSec = if (isBossPhase) 5.5f else 6.5f,
-                    maxDurationSec = if (isBossPhase) 5.5f else 6.5f,
-                    isBossPhase = isBossPhase
+                    prompt = pick.prompt,
+                    options = pick.options,
+                    correctIndex = pick.correctIndex,
+                    remainingSec = durationSec,
+                    maxDurationSec = durationSec,
+                    isBossPhase = isBossPhase,
+                    difficulty = difficulty,
+                    rewardScore = rewardScore,
+                    rewardCoins = rewardCoins,
+                    explanationText = pick.explanation
                 )
             }
 
             ChaserType.LA_CANIVARE -> {
-                val tier = difficultyTier.coerceIn(1, 4)
-                val (prompt, answer, wrongA, wrongB) = when ((id.toInt() + tier).mod(4)) {
-                    0 -> {
-                        val a = 4 + tier * 2 + (id % 5).toInt()
-                        val b = 3 + tier + ((id * 3) % 4).toInt()
-                        val ans = a + b
-                        QuadQuiz("¿Cuánto es $a + $b?", ans, ans + 2, (ans - 3).coerceAtLeast(1))
+                val tier = (difficultyTier + diffCfg.questionComplexityTier - 1).coerceIn(1, 5)
+                val quiz = when (difficulty) {
+                    GameDifficulty.EASY -> {
+                        val a = 3 + (id % 6).toInt() + tier
+                        val b = 2 + ((id * 3) % 5).toInt()
+                        if (id % 2L == 0L) {
+                            val ans = a + b
+                            MathQuiz4("¿Cuánto es $a + $b?", ans, ans + 2, (ans - 1).coerceAtLeast(1), ans + 4, "$a + $b = $ans")
+                        } else {
+                            val big = a + 7
+                            val ans = big - b
+                            MathQuiz4("¿Cuánto es $big - $b?", ans, ans + 2, (ans - 2).coerceAtLeast(1), ans + 3, "$big - $b = $ans")
+                        }
                     }
-                    1 -> {
-                        val a = 2 + tier + (id % 3).toInt()
-                        val b = 3 + ((id * 2) % 4).toInt()
-                        val ans = a * b
-                        QuadQuiz("¿Cuánto es $a × $b?", ans, ans + a, (ans - 2).coerceAtLeast(2))
+                    GameDifficulty.NORMAL -> when ((id.toInt() + tier).mod(3)) {
+                        0 -> {
+                            val a = 4 + tier + (id % 4).toInt()
+                            val b = 3 + ((id * 2) % 4).toInt()
+                            val ans = a * b
+                            MathQuiz4("¿Cuánto es $a × $b?", ans, ans + a, (ans - 2).coerceAtLeast(2), ans + 3, "$a × $b = $ans")
+                        }
+                        1 -> {
+                            val a = 15 + tier * 3 + (id % 6).toInt()
+                            val b = 6 + (id % 5).toInt()
+                            val ans = a - b
+                            MathQuiz4("¿Cuánto es $a - $b?", ans, ans + 3, (ans - 2).coerceAtLeast(1), ans + 5, "$a - $b = $ans")
+                        }
+                        else -> {
+                            val a = 12 + tier * 2 + (id % 5).toInt()
+                            val b = 9 + ((id * 3) % 6).toInt()
+                            val ans = a + b
+                            MathQuiz4("¡Cálculo mental! $a + $b =", ans, ans - 2, ans + 2, ans + 5, "$a + $b = $ans")
+                        }
                     }
-                    2 -> {
-                        val a = 14 + tier * 3 + (id % 5).toInt()
-                        val b = 5 + (id % 4).toInt()
-                        val ans = a - b
-                        QuadQuiz("¿Cuánto es $a - $b?", ans, ans + 3, (ans - 2).coerceAtLeast(1))
-                    }
-                    else -> {
-                        val a = 6 + tier * 2
-                        val b = 4 + (id % 5).toInt()
-                        val ans = a + b
-                        QuadQuiz("¡Cálculo rápido! $a + $b =", ans, ans - 1, ans + 4)
+                    GameDifficulty.HARD -> when ((id.toInt() + tier).mod(3)) {
+                        0 -> {
+                            val a = 6 + (id % 5).toInt()
+                            val b = 4 + ((id * 2) % 4).toInt()
+                            val c = 5 + (id % 6).toInt()
+                            val ans = a * b + c
+                            MathQuiz4("Resuelve: ($a × $b) + $c =", ans, ans + 4, ans - 3, ans + a, "$a × $b = ${a * b}, más $c = $ans")
+                        }
+                        1 -> {
+                            val b = 3 + (id % 4).toInt()
+                            val ans = 6 + tier + ((id * 2) % 5).toInt()
+                            val dividend = ans * b
+                            MathQuiz4("¿Cuánto es $dividend ÷ $b?", ans, ans + 2, (ans - 1).coerceAtLeast(1), ans + 3, "$dividend ÷ $b = $ans")
+                        }
+                        else -> {
+                            val a = 9 + (id % 4).toInt()
+                            val b = 6 + ((id * 3) % 4).toInt()
+                            val c = 7 + (id % 5).toInt()
+                            val ans = a * b - c
+                            MathQuiz4("Resuelve: ($a × $b) - $c =", ans, ans + 3, ans - 4, ans + 6, "$a × $b = ${a * b}, menos $c = $ans")
+                        }
                     }
                 }
-                val slot = (id.toInt() % 3)
-                val options = when (slot) {
-                    0 -> listOf("$answer", "$wrongA", "$wrongB")
-                    1 -> listOf("$wrongA", "$answer", "$wrongB")
-                    else -> listOf("$wrongA", "$wrongB", "$answer")
+                val distractors = listOf(quiz.wrongA, quiz.wrongB, quiz.wrongC)
+                    .distinct()
+                    .filter { it != quiz.answer }
+                    .toMutableList()
+                var filler = quiz.answer + 1
+                while (distractors.size < 3) {
+                    if (filler != quiz.answer && filler !in distractors) distractors += filler
+                    filler++
                 }
+                val slot = (id.toInt().mod(4))
+                val optionList = distractors.take(3).map { "$it" }.toMutableList()
+                optionList.add(slot, "${quiz.answer}")
+
                 QuickChallengeState(
                     id = id,
                     kind = QuickChallengeKind.SCHOOL_QUIZ,
                     chaser = chaser,
-                    badgeTitle = if (isBossPhase) "🎓 PRUEBA DEL EXAMEN" else "📚 TAREA URGENTE",
-                    prompt = prompt,
-                    options = options,
+                    badgeTitle = if (isBossPhase) "🎓 EXAMEN DEFINITIVO" else "📚 TAREA URGENTE",
+                    prompt = quiz.prompt,
+                    options = optionList,
                     correctIndex = slot,
-                    remainingSec = if (isBossPhase) 5.8f else 6.8f,
-                    maxDurationSec = if (isBossPhase) 5.8f else 6.8f,
-                    isBossPhase = isBossPhase
+                    remainingSec = durationSec,
+                    maxDurationSec = durationSec,
+                    isBossPhase = isBossPhase,
+                    difficulty = difficulty,
+                    rewardScore = rewardScore,
+                    rewardCoins = rewardCoins,
+                    explanationText = quiz.explanation
                 )
             }
 
             ChaserType.CARO -> {
-                val templates = listOf(
-                    Triple("¡Alerta de pantalla! ¿Cómo sigues enfocado?", listOf("🎯 ENFOCAR", "📱 Ver Reels", "💬 Chatear"), 0),
-                    Triple("¡Notificaciones de Caro! Ignora la distracción:", listOf("🔔 Abrir Chat", "🧘 MODO FOCO", "🎮 Minijuego"), 1),
-                    Triple("¡Límite de uso ficticio! Despeja la pista:", listOf("📺 Ver Videos", "📩 Leer Spam", "📡 SEÑAL CLARA"), 2),
-                    Triple("¡Control Parental en juego! Mantén el rumbo:", listOf("⚡ SEGUIR PISTA", "📸 Selfie", "🛒 Ofertas"), 0)
-                )
+                val templates = when (difficulty) {
+                    GameDifficulty.EASY -> listOf(
+                        Quiz4("¡Alerta de pantalla! ¿Cómo sigues enfocado?", listOf("🎯 Mantener el foco", "📱 Ver videos largos", "💬 Chatear en grupo", "🛒 Mirar ofertas"), 0, "Ignorar distracciones te permite seguir esquivando."),
+                        Quiz4("¡Notificaciones de Caro! ¿Qué haces?", listOf("🔔 Abrir cada chat", "🧘 Activar Modo Foco", "🎮 Cambiar de app", "📸 Sacarte una selfie"), 1, "El Modo Foco despeja el ruido y protege tu energía."),
+                        Quiz4("¡Límite de uso ficticio! Despeja la pista:", listOf("📺 Ver series ahora", "📩 Leer spam", "📡 Buscar señal clara", "🎵 Cambiar playlist"), 2, "Mantener la vista en la señal limpia te mantiene adelante."),
+                        Quiz4("¡Control Parental en juego! Mantén el rumbo:", listOf("📸 Editar fotos", "🛒 Ver tiendas", "💬 Responder memes", "⚡ Seguir la pista"), 3, "Seguir la pista despeja el bloqueo de Caro.")
+                    )
+                    GameDifficulty.NORMAL -> listOf(
+                        Quiz4("Aparecen 3 alertas falsas en pantalla. ¿Cuál es la jugada segura?", listOf("🎯 Silenciar y seguir pista", "🔔 Abrir las 3 alertas", "📱 Detenerte a leer", "🎮 Minimizar el juego"), 0, "Silenciar alertas ficticias evita que Caro te alcance."),
+                        Quiz4("¿Qué hábito digital cuida mejor tu vista y energía?", listOf("🌙 Brillo al 100% a oscuras", "👀 Pausas visuales y buena luz", "📱 5 horas sin parar", "🔊 Volumen al máximo"), 1, "Hacer pausas visuales cuida la vista y la concentración."),
+                        Quiz4("Caro bloquea tu poder temporalmente. ¿Cómo lo liberas?", listOf("😤 Tocar al azar", "📺 Abrir otra pantalla", "🧠 Resolver el reto con calma", "🛑 Quedarte quieto"), 2, "Resolver el reto con precisión libera tu habilidad."),
+                        Quiz4("Señal baja y lluvia de mensajes: ¿cuál es tu prioridad?", listOf("💬 Responder emojis", "📸 Subir historia", "🛒 Ver notificaciones", "📶 Buscar Zona WiFi segura"), 3, "Priorizar la Zona WiFi te recarga y aleja a Caro.")
+                    )
+                    GameDifficulty.HARD -> listOf(
+                        Quiz4("¡Alerta crítica de Control Total! ¿Qué acción desactiva el bloqueo?", listOf("🛡️ Priorizar foco y despejar señal", "🔔 Leer avisos urgentes falsos", "📱 Revisar redes en plena curva", "⚡ Gastar energía sin mirar"), 0, "El foco total neutraliza el bloqueo parental del juego."),
+                        Quiz4("Si Caro acelera tras un tropiezo, ¿qué estrategia te salva?", listOf("🛑 Frenar en el mismo carril", "🎯 Encadenar esquive + reto correcto", "💬 Mirar la burbuja de chat", "📉 Ignorar la barra de energía"), 1, "Encadenar esquives y respuestas correctas corta su racha."),
+                        Quiz4("¿Cuál acción demuestra mejor autocontrol digital?", listOf("📱 Usar celular caminando en la calle", "🌙 Trasnochar con notificaciones", "⏱️ Cumplir tiempos y pausas activas", "🔔 Activar todas las alertas"), 2, "Equilibrar pantallas con pausas mantiene el control."),
+                        Quiz4("¡Trampa de notificaciones dobles! Identifica la opción segura:", listOf("🎁 '¡Ganaste un premio falso!'", "📩 'Abre este enlace raro'", "🔔 'Chat urgente sin parar'", "🔒 'Ignorar distracción y avanzar'"), 3, "Ignorar distractores y mensajes sospechosos te mantiene a salvo.")
+                    )
+                }
                 val pick = templates[(id.toInt() + difficultyTier).mod(templates.size)]
                 QuickChallengeState(
                     id = id,
                     kind = QuickChallengeKind.FOCUS_ALERT,
                     chaser = chaser,
                     badgeTitle = if (isBossPhase) "👑 RETO CONTROL TOTAL" else "📵 CONTROL PARENTAL",
-                    prompt = pick.first,
-                    options = pick.second,
-                    correctIndex = pick.third,
-                    remainingSec = if (isBossPhase) 5.5f else 6.5f,
-                    maxDurationSec = if (isBossPhase) 5.5f else 6.5f,
-                    isBossPhase = isBossPhase
+                    prompt = pick.prompt,
+                    options = pick.options,
+                    correctIndex = pick.correctIndex,
+                    remainingSec = durationSec,
+                    maxDurationSec = durationSec,
+                    isBossPhase = isBossPhase,
+                    difficulty = difficulty,
+                    rewardScore = rewardScore,
+                    rewardCoins = rewardCoins,
+                    explanationText = pick.explanation
                 )
             }
         }
@@ -628,10 +731,19 @@ object CampaignCatalog {
         return alerts[seed.mod(alerts.size)]
     }
 
-    private data class QuadQuiz(
+    private data class Quiz4(
+        val prompt: String,
+        val options: List<String>,
+        val correctIndex: Int,
+        val explanation: String
+    )
+
+    private data class MathQuiz4(
         val prompt: String,
         val answer: Int,
         val wrongA: Int,
-        val wrongB: Int
+        val wrongB: Int,
+        val wrongC: Int,
+        val explanation: String
     )
 }

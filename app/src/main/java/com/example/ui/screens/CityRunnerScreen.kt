@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -35,6 +36,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -47,6 +49,8 @@ import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.MusicOff
 import androidx.compose.material.icons.rounded.Pause
@@ -98,6 +102,7 @@ import com.example.game.CharacterAbility
 import com.example.game.CityLevelTheme
 import com.example.game.EntityType
 import com.example.game.FamilyCharacter
+import com.example.game.GamePhase
 import com.example.game.GameUiState
 import com.example.game.LevelCatalog
 import com.example.game.ObstacleTheme
@@ -116,7 +121,8 @@ import com.example.ui.components.ChaserAbilityActiveBanner
 import com.example.ui.components.EnergyMeterBar
 import com.example.ui.components.Perspective3D
 import com.example.ui.components.PerspectivePoint
-import com.example.ui.components.QuickChallengeOverlayCard
+import com.example.ui.components.QuestionChallengeModalOverlay
+import com.example.ui.components.ResumingCountdownOverlay
 import com.example.ui.components.VehicleControlButton
 import com.example.ui.components.VehicleRunner3DComposite
 import com.example.ui.components.VoiceReactionBubble
@@ -159,10 +165,17 @@ fun CityRunnerScreen(
     onToggleSound: () -> Unit,
     onToggleMusic: () -> Unit,
     onAnswerQuickChallenge: (Int) -> Unit = {},
-    onActivateOrDismountVehicle: () -> Unit = {}
+    onActivateOrDismountVehicle: () -> Unit = {},
+    onContinueAfterQuestionFeedback: () -> Unit = {}
 ) {
-    BackHandler { onPause() }
+    BackHandler {
+        if (state.phase == GamePhase.RUNNING) {
+            onPause()
+        }
+    }
 
+    val controlsEnabled = state.phase == GamePhase.RUNNING
+    val controlSize = state.controlSizeMode
     val theme = remember(state.level) { LevelCatalog.forLevel(state.level) }
     val weather = state.activeWeather
 
@@ -194,6 +207,7 @@ fun CityRunnerScreen(
         label = "wifi_pulse"
     )
 
+    Box(modifier = Modifier.fillMaxSize()) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -272,6 +286,7 @@ fun CityRunnerScreen(
                         // Live Weather Indicator & Tap-to-Switch Pill
                         Surface(
                             onClick = onCycleWeather,
+                            enabled = controlsEnabled,
                             shape = RoundedCornerShape(12.dp),
                             color = weather.accentColor.copy(alpha = 0.22f),
                             border = BorderStroke(1.dp, weather.accentColor.copy(alpha = 0.75f)),
@@ -287,11 +302,7 @@ fun CityRunnerScreen(
                                     fontSize = 13.sp
                                 )
                                 Text(
-                                    text = if (state.weatherPreference == WeatherPreference.DYNAMIC) {
-                                        weather.shortLabel
-                                    } else {
-                                        weather.shortLabel
-                                    },
+                                    text = weather.shortLabel,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = Color.White,
                                     fontWeight = FontWeight.Bold,
@@ -378,6 +389,90 @@ fun CityRunnerScreen(
                         modifier = Modifier.weight(1f),
                         chaser = state.activeChaser
                     )
+                }
+
+                // Non-interfering Top Difficulty Badge + Family Relay Selector (relocated out of bottom thumb zone!)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("top_relay_bar"),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    // Active Difficulty Indicator Pill (always visible even on 320dp compact screens)
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = state.selectedDifficulty.accentColor.copy(alpha = 0.22f),
+                        border = BorderStroke(1.2.dp, state.selectedDifficulty.accentColor.copy(alpha = 0.90f)),
+                        modifier = Modifier.testTag("hud_difficulty_badge")
+                    ) {
+                        Text(
+                            text = "${state.selectedDifficulty.emoji} ${state.selectedDifficulty.shortLabel}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = state.selectedDifficulty.accentColor,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                        )
+                    }
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FamilyCharacter.playableRunners.forEach { member ->
+                            val isActive = member == state.selectedRunner
+                            val memberAbility = CharacterAbility.forCharacter(member)
+                            val memberCooldown = state.abilityCooldowns[member] ?: 0f
+                            val memberAbilityReady = memberCooldown <= 0.05f &&
+                                !(state.activeAbility == memberAbility && state.activeAbilityRemainingSec > 0f)
+                            Surface(
+                                onClick = { onSwitchRunner(member) },
+                                enabled = controlsEnabled,
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (isActive) member.accentColor.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.07f),
+                                border = BorderStroke(
+                                    width = if (isActive) 1.8.dp else 1.dp,
+                                    color = if (isActive) member.accentColor else Color.White.copy(alpha = 0.20f)
+                                ),
+                                modifier = Modifier
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    .testTag("relay_${member.name.lowercase()}")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        CharacterAvatar(
+                                            character = member,
+                                            size = if (isActive) 28.dp else 24.dp,
+                                            borderWidth = if (isActive) 2.dp else 1.dp,
+                                            borderColor = if (isActive) member.accentColor else Color.White.copy(alpha = 0.45f)
+                                        )
+                                        if (memberAbility != null && memberAbilityReady) {
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = memberAbility.accentColor,
+                                                border = BorderStroke(1.dp, Color.White),
+                                                modifier = Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .size(8.dp)
+                                            ) {}
+                                        }
+                                    }
+                                    Text(
+                                        text = member.displayName,
+                                        fontSize = 9.5.sp,
+                                        fontWeight = if (isActive) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                        color = if (isActive) Color.White else Color.White.copy(alpha = 0.78f),
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
 
                 // Campaign Stage Objectives or Final Boss Resistance Bar
@@ -497,7 +592,7 @@ fun CityRunnerScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .testTag("runner_playfield_gesture_surface")
-                    .pointerInput(Unit) {
+                    .pointerInput(controlsEnabled) {
                         var dragX = 0f
                         var dragY = 0f
                         var gestureFired = false
@@ -518,6 +613,7 @@ fun CityRunnerScreen(
                                 gestureFired = false
                             },
                             onDrag = { change, dragAmount ->
+                                if (!controlsEnabled) return@detectDragGestures
                                 change.consume()
                                 if (gestureFired) return@detectDragGestures
                                 dragX += dragAmount.x
@@ -534,9 +630,9 @@ fun CityRunnerScreen(
                             }
                         )
                     }
-                    .pointerInput(Unit) {
+                    .pointerInput(controlsEnabled) {
                         detectTapGestures(
-                            onTap = { onPlayfieldTap() }
+                            onTap = { if (controlsEnabled) onPlayfieldTap() }
                         )
                     }
             ) {
@@ -1288,16 +1384,7 @@ fun CityRunnerScreen(
                         .padding(top = if (state.levelBannerText != null) 62.dp else 12.dp)
                 )
 
-                // Interactive Quick Challenge Overlay (Nutrition Choice / Mental Math / Focus Alert)
-                QuickChallengeOverlayCard(
-                    challenge = state.activeQuickChallenge,
-                    onSelectOption = onAnswerQuickChallenge,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 102.dp)
-                )
-
-                // Floating Circular Exclusive Escape Vehicle Button (bottom-left, coexists with Ability button)
+                // Floating Circular Exclusive Escape Vehicle Button (bottom-left edge of playfield)
                 state.selectedVehicle?.let { vehicle ->
                     val vehUpgrades = state.vehicleUpgradeFor(vehicle)
                     VehicleControlButton(
@@ -1307,13 +1394,15 @@ fun CityRunnerScreen(
                         cooldownRemainingSec = state.selectedVehicleCooldownSec,
                         pulse = wifiPulse,
                         onClick = onActivateOrDismountVehicle,
+                        buttonSizeDp = controlSize.floatingActionDp,
+                        enabled = controlsEnabled,
                         modifier = Modifier
                             .align(Alignment.BottomStart)
-                            .padding(start = 14.dp, bottom = 14.dp)
+                            .padding(start = 12.dp, bottom = 12.dp)
                     )
                 }
 
-                // Floating Circular Active Ability Button with Radial Cooldown Meter & Caro Lock Indicator
+                // Floating Circular Active Ability Button (bottom-right edge of playfield)
                 state.selectedAbility?.let { ability ->
                     ActiveAbilityButton(
                         ability = ability,
@@ -1324,9 +1413,11 @@ fun CityRunnerScreen(
                         blockedRemainingSec = state.runnerAbilityBlockedSec,
                         pulse = wifiPulse,
                         onClick = onActivateAbility,
+                        buttonSizeDp = controlSize.floatingActionDp,
+                        controlsEnabled = controlsEnabled,
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
-                            .padding(end = 14.dp, bottom = 14.dp)
+                            .padding(end = 12.dp, bottom = 12.dp)
                     )
                 }
 
@@ -1338,124 +1429,222 @@ fun CityRunnerScreen(
             }
         }
 
-        // Bottom Arcade Control Bar (Left/Right arrows, Family Relay Switcher, Home Bed/TV Shelter)
+        // Ergonomic Split Bottom Control Dock:
+        // Left Thumb: Lateral Lane Arrows (◀ ▶) | Center: Safe Home Shelter | Right Thumb: Jump (⬆️) & Slide (⬇️)
         Surface(
             color = ArcadeIndigoDark,
-            shadowElevation = 10.dp,
-            modifier = Modifier.fillMaxWidth()
+            shadowElevation = 12.dp,
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("ergonomic_control_dock")
         ) {
-            Row(
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(horizontal = 10.dp, vertical = 10.dp)
             ) {
-                Button(
-                    onClick = onMoveLeft,
-                    shape = RoundedCornerShape(16.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = ArcadeIndigo,
-                        contentColor = Color.White
-                    ),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-                    modifier = Modifier.testTag("move_left_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
-                        contentDescription = stringResource(id = R.string.cd_move_left),
-                        modifier = Modifier.size(28.dp)
-                    )
-                }
+                val isNarrowScreen = maxWidth < 360.dp
+                val btnSize = if (isNarrowScreen) minOf(controlSize.primaryButtonDp, 50).dp else controlSize.primaryButtonDp.dp
+                val btnGap = if (isNarrowScreen) 6.dp else controlSize.buttonSpacingDp.dp
+                val iconSize = if (isNarrowScreen) 24.dp else 28.dp
 
-                // Family Relay Switcher (with mini ability-ready indicator dot!)
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    FamilyCharacter.playableRunners.forEach { member ->
-                        val isActive = member == state.selectedRunner
-                        val memberAbility = CharacterAbility.forCharacter(member)
-                        val memberCooldown = state.abilityCooldowns[member] ?: 0f
-                        val memberAbilityReady = memberCooldown <= 0.05f &&
-                            !(state.activeAbility == memberAbility && state.activeAbilityRemainingSec > 0f)
-                        Surface(
-                            onClick = { onSwitchRunner(member) },
-                            shape = CircleShape,
-                            color = if (isActive) member.accentColor.copy(alpha = 0.25f) else Color.Transparent,
-                            modifier = Modifier.testTag("relay_${member.name.lowercase()}")
+                    // LEFT CLUSTER: Lateral Movement Controls (◀ / ▶) side-by-side for left thumb
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(btnGap),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.testTag("left_movement_controls")
+                    ) {
+                        Button(
+                            onClick = onMoveLeft,
+                            enabled = controlsEnabled,
+                            shape = RoundedCornerShape(18.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = ArcadeIndigo,
+                                contentColor = Color.White,
+                                disabledContainerColor = ArcadeIndigo.copy(alpha = 0.45f),
+                                disabledContentColor = Color.White.copy(alpha = 0.45f)
+                            ),
+                            border = BorderStroke(1.5.dp, WifiCyan.copy(alpha = if (controlsEnabled) 0.72f else 0.25f)),
+                            contentPadding = PaddingValues(0.dp),
+                            modifier = Modifier
+                                .height(btnSize)
+                                .widthIn(min = btnSize)
+                                .testTag("move_left_button")
                         ) {
-                            Box(
-                                modifier = Modifier.padding(3.dp),
-                                contentAlignment = Alignment.Center
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                                contentDescription = stringResource(id = R.string.cd_move_left),
+                                modifier = Modifier.size(iconSize)
+                            )
+                        }
+
+                        Button(
+                            onClick = onMoveRight,
+                            enabled = controlsEnabled,
+                            shape = RoundedCornerShape(18.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = ArcadeIndigo,
+                                contentColor = Color.White,
+                                disabledContainerColor = ArcadeIndigo.copy(alpha = 0.45f),
+                                disabledContentColor = Color.White.copy(alpha = 0.45f)
+                            ),
+                            border = BorderStroke(1.5.dp, WifiCyan.copy(alpha = if (controlsEnabled) 0.72f else 0.25f)),
+                            contentPadding = PaddingValues(0.dp),
+                            modifier = Modifier
+                                .height(btnSize)
+                                .widthIn(min = btnSize)
+                                .testTag("move_right_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                contentDescription = stringResource(id = R.string.cd_move_right),
+                                modifier = Modifier.size(iconSize)
+                            )
+                        }
+                    }
+
+                    // CENTER UTILITY: Home Shelter Recharge Button (safely separated from steering & jump/slide)
+                    val lowEnergyUrgent = state.energy < 55f && state.homeVisitsAvailable > 0
+                    Button(
+                        onClick = onEnterHomeShelter,
+                        enabled = controlsEnabled && state.homeVisitsAvailable > 0,
+                        shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (lowEnergyUrgent) MangoGold else WifiCyan,
+                            contentColor = ArcadeIndigoDark,
+                            disabledContainerColor = Color.White.copy(alpha = 0.14f),
+                            disabledContentColor = Color.White.copy(alpha = 0.45f)
+                        ),
+                        contentPadding = PaddingValues(horizontal = if (isNarrowScreen) 8.dp else 12.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .testTag("home_shelter_button")
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Home,
+                                contentDescription = "Entrar a casa a recargar energía",
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Casa (${state.homeVisitsAvailable})",
+                                fontSize = if (isNarrowScreen) 9.5.sp else 10.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1
+                            )
+                        }
+                    }
+
+                    // RIGHT CLUSTER: Dedicated Jump (⬆️) & Slide (⬇️) Action Buttons for right thumb
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(btnGap),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.testTag("right_action_controls")
+                    ) {
+                        Button(
+                            onClick = onSlide,
+                            enabled = controlsEnabled,
+                            shape = RoundedCornerShape(18.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFF4A1936),
+                                contentColor = Color.White,
+                                disabledContainerColor = Color(0xFF4A1936).copy(alpha = 0.40f),
+                                disabledContentColor = Color.White.copy(alpha = 0.45f)
+                            ),
+                            border = BorderStroke(1.8.dp, SunsetCoral.copy(alpha = if (controlsEnabled) 0.90f else 0.30f)),
+                            contentPadding = PaddingValues(0.dp),
+                            modifier = Modifier
+                                .height(btnSize)
+                                .widthIn(min = btnSize)
+                                .testTag("slide_button")
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
                             ) {
-                                CharacterAvatar(
-                                    character = member,
-                                    size = if (isActive) 44.dp else 38.dp,
-                                    borderWidth = if (isActive) 3.dp else 1.5.dp,
-                                    borderColor = if (isActive) member.accentColor else Color.White.copy(alpha = 0.4f)
+                                Icon(
+                                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                                    contentDescription = "Deslizarse debajo de obstáculos altos",
+                                    tint = SunsetCoral,
+                                    modifier = Modifier.size(iconSize - 2.dp)
                                 )
-                                if (memberAbility != null && memberAbilityReady) {
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = memberAbility.accentColor,
-                                        border = BorderStroke(1.2.dp, Color.White),
-                                        modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .size(11.dp)
-                                    ) {}
-                                }
+                                Text(
+                                    text = "BAJAR",
+                                    fontSize = 8.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = Color.White,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+
+                        Button(
+                            onClick = onJump,
+                            enabled = controlsEnabled,
+                            shape = RoundedCornerShape(18.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFF0E3E3B),
+                                contentColor = Color.White,
+                                disabledContainerColor = Color(0xFF0E3E3B).copy(alpha = 0.40f),
+                                disabledContentColor = Color.White.copy(alpha = 0.45f)
+                            ),
+                            border = BorderStroke(1.8.dp, EnergyHigh.copy(alpha = if (controlsEnabled) 0.92f else 0.30f)),
+                            contentPadding = PaddingValues(0.dp),
+                            modifier = Modifier
+                                .height(btnSize)
+                                .widthIn(min = btnSize)
+                                .testTag("jump_button")
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.KeyboardArrowUp,
+                                    contentDescription = "Saltar obstáculos bajos",
+                                    tint = EnergyHigh,
+                                    modifier = Modifier.size(iconSize - 2.dp)
+                                )
+                                Text(
+                                    text = "SALTAR",
+                                    fontSize = 8.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = Color.White,
+                                    maxLines = 1
+                                )
                             }
                         }
                     }
                 }
-
-                val lowEnergyUrgent = state.energy < 55f && state.homeVisitsAvailable > 0
-                Button(
-                    onClick = onEnterHomeShelter,
-                    enabled = state.homeVisitsAvailable > 0,
-                    shape = RoundedCornerShape(16.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (lowEnergyUrgent) MangoGold else WifiCyan,
-                        contentColor = ArcadeIndigoDark,
-                        disabledContainerColor = Color.White.copy(alpha = 0.14f),
-                        disabledContentColor = Color.White.copy(alpha = 0.45f)
-                    ),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
-                    modifier = Modifier.testTag("home_shelter_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Home,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = "Casa (${state.homeVisitsAvailable})",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                }
-
-                Button(
-                    onClick = onMoveRight,
-                    shape = RoundedCornerShape(16.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = ArcadeIndigo,
-                        contentColor = Color.White
-                    ),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-                    modifier = Modifier.testTag("move_right_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                        contentDescription = stringResource(id = R.string.cd_move_right),
-                        modifier = Modifier.size(28.dp)
-                    )
-                }
             }
         }
+    }
+
+    // Smart-Pause Full-Screen Question Challenge Modal (rendered ABOVE all HUD & race controls)
+    QuestionChallengeModalOverlay(
+        challenge = state.activeQuickChallenge,
+        phase = state.phase,
+        onSelectOption = onAnswerQuickChallenge,
+        onContinueNow = onContinueAfterQuestionFeedback,
+        modifier = Modifier.fillMaxSize()
+    )
+
+    // Brief Safe Transition Overlay after closing a Question Challenge (GamePhase.RESUMING)
+    ResumingCountdownOverlay(
+        phase = state.phase,
+        remainingSec = state.resumingCountdownSec,
+        modifier = Modifier.fillMaxSize()
+    )
     }
 }
 
@@ -2013,6 +2202,8 @@ private fun ActiveAbilityButton(
     blockedRemainingSec: Float = 0f,
     pulse: Float,
     onClick: () -> Unit,
+    buttonSizeDp: Int = 72,
+    controlsEnabled: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val isReady = !isActive && !isBlockedByCaro && cooldownRemainingSec <= 0.05f
@@ -2037,7 +2228,7 @@ private fun ActiveAbilityButton(
     ) {
         Box(
             contentAlignment = Alignment.Center,
-            modifier = Modifier.size(82.dp)
+            modifier = Modifier.size((buttonSizeDp + 10).dp)
         ) {
             // Pulsing halo glow when ready or active
             if (isReady || isActive) {
@@ -2059,7 +2250,7 @@ private fun ActiveAbilityButton(
 
             Surface(
                 onClick = onClick,
-                enabled = isReady || isBlockedByCaro,
+                enabled = controlsEnabled && (isReady || isBlockedByCaro),
                 shape = CircleShape,
                 color = when {
                     isBlockedByCaro -> Color(0xFF4A0E2E).copy(alpha = 0.92f)
@@ -2069,8 +2260,8 @@ private fun ActiveAbilityButton(
                 },
                 shadowElevation = if (isReady || isActive) 10.dp else 4.dp,
                 modifier = Modifier
-                    .size(72.dp)
-                    .scale(if (isReady) lerpF(0.97f, 1.04f, pulse) else 1f)
+                    .size(buttonSizeDp.dp)
+                    .scale(if (isReady && controlsEnabled) lerpF(0.97f, 1.04f, pulse) else 1f)
                     .testTag("activate_ability_button")
                     .semantics { contentDescription = statusDescription }
             ) {

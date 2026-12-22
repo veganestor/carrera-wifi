@@ -28,9 +28,11 @@ import com.example.game.CampaignCatalog
 import com.example.game.CharacterAbility
 import com.example.game.ChaserSpecialAbility
 import com.example.game.ChaserType
+import com.example.game.ControlSizeMode
 import com.example.game.EntityType
 import com.example.game.EscapeVehicleType
 import com.example.game.FamilyCharacter
+import com.example.game.GameDifficulty
 import com.example.game.GamePhase
 import com.example.game.GameRunMode
 import com.example.game.GameUiState
@@ -38,6 +40,7 @@ import com.example.game.GameViewModel
 import com.example.game.InGameNotificationPopup
 import com.example.game.ObstacleTheme
 import com.example.game.OutfitStyle
+import com.example.game.QuestionChallengeOutcome
 import com.example.game.RoadEntity
 import com.example.game.StageVictorySummary
 import com.example.game.VehicleRidePhase
@@ -60,6 +63,7 @@ import com.example.ui.screens.GroundedChoreScreen
 import com.example.ui.screens.HomeRechargeScreen
 import com.example.ui.screens.LobbyScreen
 import com.example.ui.screens.MissionsScreen
+import com.example.ui.screens.PauseOverlay
 import com.example.ui.screens.StageVictoryScreen
 import com.example.ui.theme.CarreraWiFiTheme
 import kotlinx.coroutines.CoroutineScope
@@ -874,6 +878,7 @@ class ExampleRobolectricTest {
                 viewModel.triggerChaserSpecialAbilityNow()
 
                 val afterAbility = viewModel.uiState.value
+                assertEquals(GamePhase.PAUSED_FOR_QUESTION, afterAbility.phase)
                 assertEquals(chaser.specialAbility, afterAbility.activeChaserAbility)
                 assertTrue("Chaser ability duration must be active", afterAbility.chaserAbilityRemainingSec > 0f)
                 assertTrue("Ability sequence should spawn new thematic entities", afterAbility.entities.size > beforeEntities)
@@ -887,17 +892,23 @@ class ExampleRobolectricTest {
                     assertNull("Runner ability must remain blocked while Control Parental is active", viewModel.uiState.value.activeAbility)
                 }
 
-                // Answering correctly grants points, clears challenge, and clears Caro's in-game lock
+                // Answering correctly grants points, shows brief feedback, clears Caro lock, and resumes safely
                 val challenge = afterAbility.activeQuickChallenge!!
+                assertEquals("Question challenges must offer 4 selectable options", 4, challenge.options.size)
                 val scoreBefore = afterAbility.score
                 viewModel.answerQuickChallenge(challenge.correctIndex)
                 val afterAnswer = viewModel.uiState.value
-                assertNull("Challenge should clear after answering", afterAnswer.activeQuickChallenge)
+                assertEquals(QuestionChallengeOutcome.CORRECT, afterAnswer.activeQuickChallenge?.outcome)
                 assertTrue("Correct answer must award points", afterAnswer.score > scoreBefore)
                 assertEquals(1, afterAnswer.stageChallengesSolved)
                 if (chaser == ChaserType.CARO) {
                     assertFalse("Correct focus response clears Caro in-game ability lock", afterAnswer.isRunnerAbilityBlockedByCaro)
                 }
+                viewModel.continueAfterQuestionFeedback()
+                assertEquals(GamePhase.RESUMING, viewModel.uiState.value.phase)
+                assertNull("Challenge must clear when transitioning to RESUMING", viewModel.uiState.value.activeQuickChallenge)
+                repeat(25) { viewModel.stepSimulationForTest(0.05f) }
+                assertEquals(GamePhase.RUNNING, viewModel.uiState.value.phase)
                 viewModel.returnToLobby()
             }
         } finally {
@@ -1710,5 +1721,431 @@ class ExampleRobolectricTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithText("🚨 ¡Caro AL LÍMITE!").assertIsDisplayed()
         composeTestRule.onNodeWithText("15m").assertIsDisplayed()
+    }
+
+    @Test
+    fun `ergonomic controls place lateral arrows on bottom left, jump and slide on bottom right, and relay in top hud`() {
+        var movedLeft = 0
+        var movedRight = 0
+        var jumped = 0
+        var slid = 0
+        var relayedTo: FamilyCharacter? = null
+        var abilityPressed = 0
+        var vehiclePressed = 0
+
+        val runningState = GameUiState(
+            phase = GamePhase.RUNNING,
+            selectedRunner = FamilyCharacter.GIULY,
+            selectedChaser = ChaserType.LA_NUTRIOLOGA,
+            activeChaser = ChaserType.LA_NUTRIOLOGA,
+            selectedDifficulty = GameDifficulty.HARD,
+            controlSizeMode = ControlSizeMode.LARGE
+        )
+
+        composeTestRule.setContent {
+            CarreraWiFiTheme(darkTheme = true) {
+                CityRunnerScreen(
+                    state = runningState,
+                    onMoveLeft = { movedLeft++ },
+                    onMoveRight = { movedRight++ },
+                    onJump = { jumped++ },
+                    onSlide = { slid++ },
+                    onPlayfieldTap = {},
+                    onSwitchRunner = { relayedTo = it },
+                    onActivateAbility = { abilityPressed++ },
+                    onEnterHomeShelter = {},
+                    onCycleWeather = {},
+                    onPause = {},
+                    onToggleSound = {},
+                    onToggleMusic = {},
+                    onAnswerQuickChallenge = {},
+                    onActivateOrDismountVehicle = { vehiclePressed++ }
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("hud_difficulty_badge").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("top_relay_bar").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("ergonomic_control_dock").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("left_movement_controls").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("right_action_controls").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("move_left_button").assertIsDisplayed().performClick()
+        composeTestRule.onNodeWithTag("move_right_button").assertIsDisplayed().performClick()
+        composeTestRule.onNodeWithTag("jump_button").assertIsDisplayed().performClick()
+        composeTestRule.onNodeWithTag("slide_button").assertIsDisplayed().performClick()
+        composeTestRule.onNodeWithTag("relay_nestor").assertIsDisplayed().performClick()
+        composeTestRule.onNodeWithTag("activate_ability_button").assertIsDisplayed().performClick()
+        composeTestRule.onNodeWithTag("activate_vehicle_button").assertIsDisplayed().performClick()
+
+        assertEquals(1, movedLeft)
+        assertEquals(1, movedRight)
+        assertEquals(1, jumped)
+        assertEquals(1, slid)
+        assertEquals(FamilyCharacter.NESTOR, relayedTo)
+        assertEquals(1, abilityPressed)
+        assertEquals(1, vehiclePressed)
+    }
+
+    @Test
+    fun `smart question pause freezes all race movement, timers, vehicles, and prevents double answering`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val viewModel = GameViewModel(app)
+        try {
+            if (viewModel.uiState.value.soundEnabled) viewModel.toggleSound()
+            if (viewModel.uiState.value.musicEnabled) viewModel.toggleMusic()
+            if (viewModel.uiState.value.voicesEnabled) viewModel.toggleVoices()
+
+            viewModel.selectRunMode(GameRunMode.ENDLESS)
+            viewModel.selectDifficulty(GameDifficulty.NORMAL)
+            viewModel.selectRunner(FamilyCharacter.GIULY)
+            viewModel.selectChaser(ChaserType.LA_NUTRIOLOGA)
+            viewModel.startGame()
+
+            // Mount vehicle & activate ability, step briefly into RIDING
+            viewModel.activateOrDismountVehicle()
+            viewModel.activateCharacterAbility()
+            repeat(12) { viewModel.stepSimulationForTest(0.04f) }
+
+            // Trigger Question Challenge -> must immediately pause the entire race
+            viewModel.triggerChaserSpecialAbilityNow()
+            val pausedSnap = viewModel.uiState.value
+            assertEquals(GamePhase.PAUSED_FOR_QUESTION, pausedSnap.phase)
+            assertEquals(0f, viewModel.getProximityTensionForTest(), 0.01f)
+            val challengeBefore = pausedSnap.activeQuickChallenge!!
+            assertEquals(4, challengeBefore.options.size)
+            assertEquals(GameDifficulty.NORMAL.config.questionTimeLimitSec, challengeBefore.maxDurationSec, 0.01f)
+
+            val scrollBefore = pausedSnap.scrollOffset
+            val laneBefore = pausedSnap.playerVisualLane
+            val energyBefore = pausedSnap.energy
+            val chaserDistBefore = pausedSnap.caroDistance
+            val scoreBefore = pausedSnap.score
+            val vehRemBefore = pausedSnap.activeVehicleState.remainingSec
+            val abilityRemBefore = pausedSnap.activeAbilityRemainingSec
+            val entityYsBefore = pausedSnap.entities.map { it.id to it.y }
+
+            // Try moving/jumping/sliding while paused for question -> must be ignored
+            viewModel.moveLeft()
+            viewModel.triggerJump()
+            viewModel.triggerSlide()
+
+            // Step 2.0 seconds during PAUSED_FOR_QUESTION
+            repeat(40) { viewModel.stepSimulationForTest(0.05f) }
+            val afterFreeze = viewModel.uiState.value
+
+            assertEquals(GamePhase.PAUSED_FOR_QUESTION, afterFreeze.phase)
+            assertEquals("Road scroll must stay completely frozen", scrollBefore, afterFreeze.scrollOffset, 0.0001f)
+            assertEquals("Player lane must not change while paused", laneBefore, afterFreeze.playerVisualLane, 0.0001f)
+            assertEquals("Player jump must remain 0 while paused", 0f, afterFreeze.playerJumpHeight, 0.0001f)
+            assertEquals("Energy must stay frozen", energyBefore, afterFreeze.energy, 0.0001f)
+            assertEquals("Chaser distance must stay frozen", chaserDistBefore, afterFreeze.caroDistance, 0.0001f)
+            assertEquals("Score must stay frozen", scoreBefore, afterFreeze.score)
+            assertEquals("Vehicle battery timer must stay frozen", vehRemBefore, afterFreeze.activeVehicleState.remainingSec, 0.0001f)
+            assertEquals("Ability timer must stay frozen", abilityRemBefore, afterFreeze.activeAbilityRemainingSec, 0.0001f)
+            assertEquals("All obstacle positions must stay frozen", entityYsBefore, afterFreeze.entities.map { it.id to it.y })
+            assertTrue(
+                "Only the question countdown timer must decrease while paused",
+                afterFreeze.activeQuickChallenge!!.remainingSec < challengeBefore.remainingSec - 1.5f
+            )
+
+            // Answer once -> locks answer and prevents double scoring on rapid second tap
+            val correctIdx = afterFreeze.activeQuickChallenge!!.correctIndex
+            val wrongIdx = (correctIdx + 1) % 4
+            viewModel.answerQuickChallenge(correctIdx)
+            val afterFirstTap = viewModel.uiState.value
+            val scoreAfterFirst = afterFirstTap.score
+            val coinsAfterFirst = afterFirstTap.coins
+            assertEquals(QuestionChallengeOutcome.CORRECT, afterFirstTap.activeQuickChallenge?.outcome)
+            assertTrue(afterFirstTap.activeQuickChallenge?.isLocked == true)
+
+            // Rapid second tap with wrong option must be completely ignored!
+            viewModel.answerQuickChallenge(wrongIdx)
+            assertEquals("Second answer tap must not change score", scoreAfterFirst, viewModel.uiState.value.score)
+            assertEquals("Second answer tap must not change coins", coinsAfterFirst, viewModel.uiState.value.coins)
+            assertEquals(QuestionChallengeOutcome.CORRECT, viewModel.uiState.value.activeQuickChallenge?.outcome)
+        } finally {
+            viewModel.returnToLobby()
+            viewModel.onAppForegroundChanged(false)
+            viewModel.cleanupForTest()
+        }
+    }
+
+    @Test
+    fun `question challenge handles wrong answer feedback, timeout, safe resumption grace, and consecutive challenges`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val viewModel = GameViewModel(app)
+        try {
+            if (viewModel.uiState.value.soundEnabled) viewModel.toggleSound()
+            if (viewModel.uiState.value.musicEnabled) viewModel.toggleMusic()
+            if (viewModel.uiState.value.voicesEnabled) viewModel.toggleVoices()
+
+            viewModel.selectRunMode(GameRunMode.ENDLESS)
+            viewModel.selectDifficulty(GameDifficulty.HARD)
+            viewModel.selectRunner(FamilyCharacter.LUDMA)
+            viewModel.selectChaser(ChaserType.LA_CANIVARE)
+            viewModel.startGame()
+
+            // 1. Trigger challenge #1 and pick WRONG answer
+            viewModel.triggerChaserSpecialAbilityNow()
+            val c1 = viewModel.uiState.value.activeQuickChallenge!!
+            val energyBeforeWrong = viewModel.uiState.value.energy
+            val wrongIdx = (c1.correctIndex + 1) % c1.options.size
+            viewModel.answerQuickChallenge(wrongIdx)
+
+            val afterWrong = viewModel.uiState.value
+            assertEquals(QuestionChallengeOutcome.WRONG, afterWrong.activeQuickChallenge?.outcome)
+            assertTrue("Wrong answer must reduce energy according to difficulty", afterWrong.energy < energyBeforeWrong)
+            assertTrue(
+                "Feedback explanation must reveal correct answer",
+                afterWrong.activeQuickChallenge!!.explanationText.contains(c1.correctAnswerText)
+            )
+
+            // Wait for automatic feedback timer -> RESUMING -> RUNNING
+            repeat(40) { viewModel.stepSimulationForTest(0.05f) }
+            assertEquals(GamePhase.RESUMING, viewModel.uiState.value.phase)
+            assertTrue("Safe grace invulnerability must be active while resuming", viewModel.uiState.value.invulnerableSec >= 1.2f)
+            repeat(22) { viewModel.stepSimulationForTest(0.05f) }
+            assertEquals(GamePhase.RUNNING, viewModel.uiState.value.phase)
+
+            // 2. Trigger consecutive challenge #2 and let timer expire -> TIMEOUT -> RESUMING -> RUNNING
+            viewModel.keepRunnerHealthyForTest()
+            viewModel.triggerChaserSpecialAbilityNow()
+            assertEquals(GamePhase.PAUSED_FOR_QUESTION, viewModel.uiState.value.phase)
+            val energyBeforeTimeout = viewModel.uiState.value.energy
+            val limit = viewModel.uiState.value.activeQuickChallenge!!.maxDurationSec
+            assertEquals(GameDifficulty.HARD.config.questionTimeLimitSec, limit, 0.01f)
+
+            // Step past the 10s Hard limit -> TIMEOUT feedback state
+            val ticksToExpire = ((limit + 0.25f) / 0.1f).toInt()
+            repeat(ticksToExpire) { viewModel.stepSimulationForTest(0.1f) }
+            val afterTimeout = viewModel.uiState.value
+            assertEquals(QuestionChallengeOutcome.TIMEOUT, afterTimeout.activeQuickChallenge?.outcome)
+            assertTrue("Timeout must penalize energy", afterTimeout.energy < energyBeforeTimeout)
+
+            // Tap continue -> RESUMING -> RUNNING cleanly
+            viewModel.continueAfterQuestionFeedback()
+            assertEquals(GamePhase.RESUMING, viewModel.uiState.value.phase)
+            repeat(20) { viewModel.stepSimulationForTest(0.05f) }
+            assertEquals(GamePhase.RUNNING, viewModel.uiState.value.phase)
+        } finally {
+            viewModel.returnToLobby()
+            viewModel.onAppForegroundChanged(false)
+            viewModel.cleanupForTest()
+        }
+    }
+
+    @Test
+    fun `centralized difficulty system scales speed, question timers, rewards, and penalties across easy normal and hard`() {
+        val easyCfg = GameDifficulty.EASY.config
+        val normalCfg = GameDifficulty.NORMAL.config
+        val hardCfg = GameDifficulty.HARD.config
+
+        assertTrue(easyCfg.initialSpeedMultiplier < normalCfg.initialSpeedMultiplier)
+        assertTrue(normalCfg.initialSpeedMultiplier < hardCfg.initialSpeedMultiplier)
+        assertTrue(easyCfg.questionTimeLimitSec > normalCfg.questionTimeLimitSec)
+        assertTrue(normalCfg.questionTimeLimitSec > hardCfg.questionTimeLimitSec)
+        assertTrue(easyCfg.damageMultiplier < normalCfg.damageMultiplier)
+        assertTrue(normalCfg.damageMultiplier < hardCfg.damageMultiplier)
+        assertTrue(easyCfg.scoreRewardMultiplier < normalCfg.scoreRewardMultiplier)
+        assertTrue(normalCfg.scoreRewardMultiplier < hardCfg.scoreRewardMultiplier)
+        assertTrue(easyCfg.coinRewardMultiplier < normalCfg.coinRewardMultiplier)
+        assertTrue(normalCfg.coinRewardMultiplier < hardCfg.coinRewardMultiplier)
+
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val viewModel = GameViewModel(app)
+        try {
+            if (viewModel.uiState.value.soundEnabled) viewModel.toggleSound()
+            if (viewModel.uiState.value.musicEnabled) viewModel.toggleMusic()
+            if (viewModel.uiState.value.voicesEnabled) viewModel.toggleVoices()
+
+            viewModel.selectRunMode(GameRunMode.ENDLESS)
+            viewModel.selectRunner(FamilyCharacter.NESTOR)
+            viewModel.selectChaser(ChaserType.CARO)
+
+            val speeds = mutableMapOf<GameDifficulty, Float>()
+            val timeLimits = mutableMapOf<GameDifficulty, Float>()
+            val rewards = mutableMapOf<GameDifficulty, Int>()
+
+            for (diff in GameDifficulty.entries) {
+                viewModel.selectDifficulty(diff)
+                viewModel.startGame()
+                speeds[diff] = viewModel.getEffectiveRoadSpeedForTest()
+                viewModel.triggerChaserSpecialAbilityNow()
+                val ch = viewModel.uiState.value.activeQuickChallenge!!
+                timeLimits[diff] = ch.maxDurationSec
+                rewards[diff] = ch.rewardScore
+                viewModel.returnToLobby()
+            }
+
+            assertTrue("Easy speed < Normal speed", speeds[GameDifficulty.EASY]!! < speeds[GameDifficulty.NORMAL]!!)
+            assertTrue("Normal speed < Hard speed", speeds[GameDifficulty.NORMAL]!! < speeds[GameDifficulty.HARD]!!)
+            assertEquals(20.0f, timeLimits[GameDifficulty.EASY]!!, 0.01f)
+            assertEquals(15.0f, timeLimits[GameDifficulty.NORMAL]!!, 0.01f)
+            assertEquals(10.0f, timeLimits[GameDifficulty.HARD]!!, 0.01f)
+            assertTrue("Hard question reward > Normal reward", rewards[GameDifficulty.HARD]!! > rewards[GameDifficulty.NORMAL]!!)
+            assertTrue("Normal question reward > Easy reward", rewards[GameDifficulty.NORMAL]!! > rewards[GameDifficulty.EASY]!!)
+        } finally {
+            viewModel.returnToLobby()
+            viewModel.onAppForegroundChanged(false)
+            viewModel.cleanupForTest()
+        }
+    }
+
+    @Test
+    fun `lobby difficulty comparison modal renders cleanly and confirms selected difficulty`() {
+        var selectedDiff = GameDifficulty.NORMAL
+        var modalConfirmed: GameDifficulty? = null
+
+        val lobbyState = GameUiState(
+            phase = GamePhase.LOBBY,
+            selectedDifficulty = GameDifficulty.NORMAL,
+            controlSizeMode = ControlSizeMode.COMPACT,
+            showDifficultyModal = true
+        )
+
+        composeTestRule.setContent {
+            CarreraWiFiTheme(darkTheme = true) {
+                LobbyScreen(
+                    state = lobbyState,
+                    onSelectRunner = {},
+                    onSelectWeather = {},
+                    onStartGame = {},
+                    onOpenShop = {},
+                    onOpenMissions = {},
+                    onToggleSound = {},
+                    onToggleMusic = {},
+                    onToggleVoices = {},
+                    onSelectDifficulty = { selectedDiff = it },
+                    onConfirmDifficultyAndStart = { modalConfirmed = it }
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("difficulty_selection_modal").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("modal_difficulty_option_hard").performScrollTo().performClick()
+        assertEquals(GameDifficulty.HARD, selectedDiff)
+        composeTestRule.onNodeWithTag("difficulty_modal_start_button").assertIsDisplayed().performClick()
+        assertEquals(GameDifficulty.NORMAL, modalConfirmed)
+    }
+
+    @Test
+    fun `question challenge modal renders pause banner, badges, timer, and all 4 selectable options`() {
+        var selectedOption = -1
+        val qChallenge = CampaignCatalog.createQuickChallenge(
+            id = 55L,
+            chaser = ChaserType.LA_NUTRIOLOGA,
+            difficultyTier = 2,
+            isBossPhase = false,
+            difficulty = GameDifficulty.EASY
+        )
+        val pausedQuestionState = GameUiState(
+            phase = GamePhase.PAUSED_FOR_QUESTION,
+            selectedDifficulty = GameDifficulty.EASY,
+            controlSizeMode = ControlSizeMode.LARGE,
+            activeQuickChallenge = qChallenge
+        )
+        composeTestRule.setContent {
+            CarreraWiFiTheme(darkTheme = true) {
+                CityRunnerScreen(
+                    state = pausedQuestionState,
+                    onMoveLeft = {},
+                    onMoveRight = {},
+                    onJump = {},
+                    onSlide = {},
+                    onPlayfieldTap = {},
+                    onSwitchRunner = {},
+                    onActivateAbility = {},
+                    onEnterHomeShelter = {},
+                    onCycleWeather = {},
+                    onPause = {},
+                    onToggleSound = {},
+                    onToggleMusic = {},
+                    onAnswerQuickChallenge = { selectedOption = it }
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("question_pause_indicator").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("question_difficulty_badge").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("question_reward_badge").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("question_timer_badge").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("quick_challenge_option_0").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("quick_challenge_option_1").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("quick_challenge_option_2").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("quick_challenge_option_3").performScrollTo().assertIsDisplayed().performClick()
+        assertEquals(3, selectedOption)
+    }
+
+    @Test
+    fun `pause overlay displays active difficulty badge and toggles control size mode`() {
+        var pausedSizeToggled = false
+        val pausedState = GameUiState(
+            phase = GamePhase.PAUSED,
+            selectedDifficulty = GameDifficulty.EASY,
+            controlSizeMode = ControlSizeMode.LARGE
+        )
+        composeTestRule.setContent {
+            CarreraWiFiTheme(darkTheme = true) {
+                PauseOverlay(
+                    state = pausedState,
+                    onResume = {},
+                    onRestart = {},
+                    onBackToLobby = {},
+                    onToggleMusic = {},
+                    onToggleSound = {},
+                    onToggleVoices = {},
+                    onCycleWeather = {},
+                    onToggleControlSize = { pausedSizeToggled = true }
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("pause_difficulty_badge").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("pause_control_size_toggle").assertIsDisplayed().performClick()
+        assertTrue("Pause control size toggle must fire", pausedSizeToggled)
+    }
+
+    @Test
+    fun `game preferences persist difficulty and control size mode without losing existing coins or records`() = runBlocking(Dispatchers.IO) {
+        val dataStoreScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        try {
+            withTimeout(15_000L) {
+                val context = ApplicationProvider.getApplicationContext<Context>()
+                val testFile = File(context.filesDir, "test_difficulty_prefs_${System.nanoTime()}.preferences_pb")
+                val testDataStore = PreferenceDataStoreFactory.create(
+                    scope = dataStoreScope,
+                    produceFile = { testFile }
+                )
+                val prefs = GamePreferences(context, testDataStore)
+
+                // Seed prior player records & coins
+                prefs.saveRunAndMissionProgress(
+                    runScore = 510,
+                    runLevel = 4,
+                    runPhones = 25,
+                    coinsEarned = 140,
+                    deltaPhones = 25,
+                    deltaWifi = 3,
+                    deltaPowerUps = 2,
+                    deltaHomeRecharges = 1,
+                    deltaChores = 0,
+                    deltaScore = 510
+                )
+
+                // Persist Difficulty & Control Size Mode
+                prefs.setGameDifficulty(GameDifficulty.HARD)
+                prefs.setControlSizeMode(ControlSizeMode.LARGE)
+
+                val records = prefs.recordsFlow.first()
+                assertEquals(GameDifficulty.HARD, records.gameDifficulty)
+                assertEquals(ControlSizeMode.LARGE, records.controlSizeMode)
+                assertEquals("Existing bestScore must be preserved", 510, records.bestScore)
+                assertTrue("Existing coins must be preserved", records.coins >= 200)
+            }
+        } finally {
+            dataStoreScope.cancel()
+        }
     }
 }
